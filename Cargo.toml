@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["ldap", "directory", "talaan", "admin", "ui"]
 
 [dependencies]
-talaan-core = { version = "0.3.0", git = "https://github.com/talaan-dev/talaan-core", tag = "v0.3.0" }
+talaan-core = { version = "0.4.0", git = "https://github.com/talaan-dev/talaan-core", tag = "v0.4.0" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "form", "query", "tokio"] }
 base64 = "0.23.1"
 hmac = "0.13.0"
@@ -20,7 +20,7 @@ tokio = { version = "1.54.1", features = ["rt"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
-talaan-store-redb = { version = "0.3.0", git = "https://github.com/talaan-dev/talaan-store-redb", tag = "v0.3.0" }
+talaan-store-redb = { version = "0.4.0", git = "https://github.com/talaan-dev/talaan-store-redb", tag = "v0.4.0" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
