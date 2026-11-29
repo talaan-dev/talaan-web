@@ -22,7 +22,7 @@ Try it: `cargo run --example demo`, then open http://127.0.0.1:8099/ui (`cn=admi
 
 ```toml
 [dependencies]
-talaan-web = { git = "https://github.com/talaan-dev/talaan-web", tag = "v0.3.0" }
+talaan-web = { git = "https://github.com/talaan-dev/talaan-web", tag = "v0.4.0" }
 ```
 
 License: Apache-2.0
