@@ -1,0 +1,148 @@
+/* Talaan: a register. Cool ledger paper, green ink; the past is an amber archive. */
+:root {
+  --paper: #f3f6f4;
+  --sheet: #fbfcfb;
+  --ink: #1c2421;
+  --muted: #56655d;
+  --rule: #cfd8d3;
+  --ledger: #2e6b4f;
+  --ledger-ink: #ffffff;
+  --bad: #a8322d;
+  --good: #2e6b4f;
+  --focus: #1f5fbf;
+  --gap: 1rem;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #131916;
+    --sheet: #18201c;
+    --ink: #e3eae6;
+    --muted: #9fb0a7;
+    --rule: #2d3833;
+    --ledger: #6fbf95;
+    --ledger-ink: #0d1411;
+    --bad: #ef8a83;
+    --good: #6fbf95;
+    --focus: #8ab4ff;
+  }
+}
+/* Looking at the past: the same register, taken out of the archive. */
+body.past {
+  --paper: #f4ead7;
+  --sheet: #fbf4e6;
+  --ink: #3f2c12;
+  --muted: #7a5a2e;
+  --rule: #dcc59e;
+  --ledger: #9a5b13;
+}
+@media (prefers-color-scheme: dark) {
+  body.past {
+    --paper: #1f1a12;
+    --sheet: #262016;
+    --ink: #f0dfc0;
+    --muted: #c9a979;
+    --rule: #4a3d27;
+    --ledger: #e0a458;
+  }
+}
+
+* { box-sizing: border-box; }
+html { font-size: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.5 var(--sans);
+  transition: background-color .4s ease, color .4s ease;
+}
+@media (prefers-reduced-motion: reduce) { body { transition: none; } }
+a { color: var(--ledger); text-underline-offset: .15em; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .75rem;
+  padding: .6rem 1rem; border-bottom: 1px solid var(--rule); background: var(--sheet);
+}
+.mark { font-weight: 700; font-size: 1.15rem; color: var(--ink); text-decoration: none; letter-spacing: .01em; }
+.mark::before { content: ""; display: inline-block; width: .7em; height: .9em; margin-right: .45em;
+  border: 2px solid var(--ledger); border-left-width: .3em; vertical-align: -.1em; border-radius: 2px; }
+.find { flex: 1 1 14rem; max-width: 28rem; }
+.find input { width: 100%; }
+.who { color: var(--muted); max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+main { max-width: 72rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+h1 { font-size: 1.5rem; line-height: 1.25; margin: .25rem 0 1rem; }
+h1.dn { font: 600 1.25rem/1.35 var(--mono); overflow-wrap: anywhere; }
+h2 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
+.dn { font-family: var(--mono); overflow-wrap: anywhere; }
+.crumbs { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
+
+.archive {
+  margin: 0; padding: .7rem 1rem; text-align: center;
+  background: var(--sheet); border-bottom: 2px solid var(--ledger); color: var(--ink);
+}
+
+.split { display: grid; grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr); gap: 2rem; align-items: start; }
+@media (max-width: 50rem) { .split { grid-template-columns: 1fr; } }
+
+/* The sheet: ruled like a ledger page, one attribute per line. */
+.sheet {
+  width: 100%; border-collapse: collapse; background: var(--sheet);
+  border: 1px solid var(--rule); border-left: 4px solid var(--ledger);
+}
+.sheet th, .sheet td { padding: .45rem .75rem; border-bottom: 1px solid var(--rule); vertical-align: top; text-align: left; }
+.sheet th { width: 32%; font-weight: 600; color: var(--muted); font-size: .92rem; }
+.sheet td { font-family: var(--mono); font-size: .92rem; overflow-wrap: anywhere; }
+.kept { margin-top: 1rem; }
+.kept summary { cursor: pointer; color: var(--muted); font-weight: 600; padding: .25rem 0; }
+.kept .sheet { border-left-color: var(--rule); margin-top: .4rem; }
+.kept .sheet th, .kept .sheet td { color: var(--muted); font-weight: 400; }
+/* Phones: the name above its value, so long values don't break mid-word. */
+@media (max-width: 40rem) {
+  .sheet th, .sheet td { display: block; width: auto; border-bottom: 0; }
+  .sheet th { padding-bottom: 0; }
+  .sheet tr { display: block; border-bottom: 1px solid var(--rule); padding-bottom: .35rem; }
+}
+
+.kids { list-style: none; margin: 0; padding: 0; }
+.kids li { padding: .3rem 0; border-bottom: 1px dashed var(--rule); }
+
+.log { margin: 0; padding-left: 2.5rem; }
+.log li { padding: .55rem 0; border-bottom: 1px solid var(--rule); }
+.log .what { font-weight: 600; }
+.log .attrs { font-family: var(--mono); font-size: .9rem; color: var(--muted); }
+.log a { margin-left: .5rem; white-space: nowrap; }
+
+label { display: block; margin: .75rem 0 .25rem; font-weight: 600; font-size: .92rem; }
+input, textarea, button { font: inherit; color: inherit; }
+input, textarea {
+  width: 100%; padding: .5rem .6rem; background: var(--sheet);
+  border: 1px solid var(--rule); border-radius: 4px;
+}
+textarea { font-family: var(--mono); font-size: .92rem; line-height: 1.6; }
+.find input { padding: .4rem .6rem; }
+button, .button {
+  display: inline-block; margin-top: .6rem; padding: .5rem 1rem; border-radius: 4px; cursor: pointer;
+  background: var(--ledger); color: var(--ledger-ink); border: 1px solid var(--ledger);
+  text-decoration: none; font-weight: 600;
+}
+button.quiet, .button.quiet { background: transparent; color: var(--ledger); }
+.bar button.quiet { margin: 0; padding: .3rem .7rem; }
+button.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
+.danger { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+.danger label { display: inline-flex; gap: .4rem; align-items: center; font-weight: 400; margin-right: 1rem; }
+.danger input[type=checkbox] { width: auto; }
+.stack { max-width: 48rem; }
+.hint { color: var(--muted); font-size: .9rem; }
+code { font-family: var(--mono); }
+
+.note { padding: .6rem .9rem; border-radius: 4px; border-left: 4px solid; background: var(--sheet); }
+.note.bad { border-color: var(--bad); }
+.note.good { border-color: var(--good); }
+
+.login { max-width: 24rem; margin: 3rem auto; }
+.login button { width: 100%; }

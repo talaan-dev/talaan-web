@@ -1,0 +1,28 @@
+# talaan-web
+
+The web UI for Talaan: browse, search, edit and time-travel the directory in a browser.
+
+Part of [Talaan](https://github.com/talaan-dev/talaan), a lightweight LDAPv3 + SCIM directory server with a full
+change history. The UI is a module of the server (off by default: `[modules] web = true`), served under `/ui` on its
+HTTP listener.
+
+- **Browse and search** the tree. A bare word finds people by uid, name or mail; `(filter)` syntax works too.
+- **History**: every change to an entry, who made it, when, and which attributes it touched.
+- **Time travel**: see any entry, and what was under it, as it was at a change number or a moment. The page turns
+  amber so you can't mistake the past for now.
+- **Change**: edit attributes as `name: value` lines, add and delete entries, set passwords, unlock accounts.
+
+Every action runs as the logged-in user: the same access rules, lockout and rate limits as LDAP, and every change is
+recorded with that user as the actor. Logins are signed cookies (HttpOnly, SameSite=Strict, 8 hours) with a CSRF
+token on every form. The pages carry no scripts, and the Content-Security-Policy forbids them. Set
+`[web] session_secret_file` to the same secret on every member, so a login works on any of them. In a cluster, a
+change made on a follower shows where the leader is.
+
+Try it: `cargo run --example demo`, then open http://127.0.0.1:8099/ui (`cn=admin,dc=example,dc=org` / `adminpw`).
+
+```toml
+[dependencies]
+talaan-web = { git = "https://github.com/talaan-dev/talaan-web", tag = "v0.3.0" }
+```
+
+License: Apache-2.0
