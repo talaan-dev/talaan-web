@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.4.2] - Unreleased
+## [0.4.2] - 2026-12-01
 
 ### Security
 - **Changing your own password needs your current one.** `/ui/password` set a new password without it, so anyone
