@@ -14,6 +14,11 @@ struct World {
 }
 
 fn world() -> World {
+    world_with("adminpw")
+}
+
+/// A server with its own store and this admin password, sharing the session secret.
+fn world_with(admin_pw: &str) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
     let dir = Arc::new(
@@ -22,7 +27,7 @@ fn world() -> World {
             vec![],
             SUFFIX,
             "cn=admin,dc=example,dc=org",
-            "adminpw",
+            admin_pw,
         )
         .unwrap(),
     );
@@ -90,14 +95,20 @@ async fn post(w: &World, uri: &str, cookie: Option<&str>, form: &[(&str, &str)])
     send(w, b.body(Body::from(body.join("&"))).unwrap()).await
 }
 
+/// POST the login form as a browser does: from the login page, with its cookie and token.
+async fn login_post(w: &World, form: &[(&str, &str)]) -> Res {
+    let page = get(w, "/ui/login", None).await;
+    let set = page.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Path=/ui/login"));
+    let cookie = set.split(';').next().unwrap().to_string();
+    let token = csrf_in(&page.body);
+    let mut f = form.to_vec();
+    f.push(("csrf", &token));
+    post(w, "/ui/login", Some(&cookie), &f).await
+}
+
 async fn login(w: &World, user: &str, pw: &str) -> String {
-    let r = post(
-        w,
-        "/ui/login",
-        None,
-        &[("user", user), ("password", pw), ("next", "/ui/entry")],
-    )
-    .await;
+    let r = login_post(w, &[("user", user), ("password", pw), ("next", "/ui/entry")]).await;
     assert_eq!(
         r.status,
         StatusCode::SEE_OTHER,
@@ -131,13 +142,7 @@ async fn login_gate_headers_and_redirects() {
     assert!(csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"));
     assert!(!r.body.contains("<script"));
 
-    let r = post(
-        &w,
-        "/ui/login",
-        None,
-        &[("user", "alice"), ("password", "wrong")],
-    )
-    .await;
+    let r = login_post(&w, &[("user", "alice"), ("password", "wrong")]).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     assert!(r.body.contains("don&#39;t match"));
 
@@ -148,10 +153,8 @@ async fn login_gate_headers_and_redirects() {
         "/ui//evil.example",
         "/ui/\\evil",
     ] {
-        let r = post(
+        let r = login_post(
             &w,
-            "/ui/login",
-            None,
             &[("user", "alice"), ("password", "secret123"), ("next", evil)],
         )
         .await;
@@ -355,5 +358,149 @@ async fn users_are_bound_by_access_rules_and_lockout() {
         r.status,
         StatusCode::SEE_OTHER,
         "locked: back to the login page"
+    );
+}
+
+fn binds(w: &World, pw: &str) -> bool {
+    w.dir.bind(&Client::default(), ALICE, pw).is_ok()
+}
+
+async fn own_password(w: &World, cookie: &str, current: Option<&str>, new: &str) -> Res {
+    let page = get(w, &format!("/ui/entry?dn={}", q(ALICE)), Some(cookie)).await;
+    let token = csrf_in(&page.body);
+    let mut form = vec![("dn", ALICE), ("csrf", token.as_str()), ("new", new)];
+    if let Some(c) = current {
+        form.push(("current", c));
+    }
+    post(w, "/ui/password", Some(cookie), &form).await
+}
+
+#[tokio::test]
+async fn changing_your_own_password_needs_the_current_one() {
+    let w = world();
+    let alice = login(&w, "alice", "secret123").await;
+    let page = get(&w, &format!("/ui/entry?dn={}", q(ALICE)), Some(&alice)).await;
+    assert!(
+        page.body.contains(r#"name="current""#),
+        "own entry asks for it"
+    );
+
+    // No current password, or a wrong one: nothing changes.
+    let r = own_password(&w, &alice, None, "brand-new-pass").await;
+    assert_ne!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(r.body.contains("current password"), "{}", r.body);
+    let r = own_password(&w, &alice, Some("wrong-one"), "brand-new-pass").await;
+    assert_ne!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(binds(&w, "secret123") && !binds(&w, "brand-new-pass"));
+
+    // The right one: changed; this browser stays logged in with a new cookie, every other
+    // login of alice stops working.
+    let other = login(&w, "alice", "secret123").await;
+    let r = own_password(&w, &alice, Some("secret123"), "brand-new-pass").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(binds(&w, "brand-new-pass") && !binds(&w, "secret123"));
+    let fresh = r.headers[header::SET_COOKIE].to_str().unwrap();
+    let fresh = fresh.split(';').next().unwrap();
+    assert_eq!(
+        get(&w, "/ui/entry", Some(fresh)).await.status,
+        StatusCode::OK
+    );
+    for old in [&alice, &other] {
+        assert_eq!(
+            get(&w, "/ui/entry", Some(old)).await.status,
+            StatusCode::SEE_OTHER,
+            "an older login is logged out"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_current_password_counts_towards_lockout() {
+    let w = world();
+    let alice = login(&w, "alice", "secret123").await;
+    for _ in 0..5 {
+        own_password(&w, &alice, Some("wrong-one"), "brand-new-pass").await;
+    }
+    let e = w.dir.store().get(ALICE).unwrap().unwrap();
+    assert!(
+        e.first(LOCKED_UNTIL)
+            .is_some_and(|u| u > generalized_now().as_str()),
+        "5 wrong current passwords lock the account, as 5 failed logins do"
+    );
+    assert!(!binds(&w, "brand-new-pass"));
+}
+
+#[tokio::test]
+async fn an_admin_reset_needs_no_current_password_and_logs_the_user_out() {
+    let w = world();
+    let alice = login(&w, "alice", "secret123").await;
+    let admin = login(&w, "cn=admin,dc=example,dc=org", "adminpw").await;
+    let page = get(&w, &format!("/ui/entry?dn={}", q(ALICE)), Some(&admin)).await;
+    assert!(
+        !page.body.contains(r#"name="current""#),
+        "a reset doesn't ask"
+    );
+    let token = csrf_in(&page.body);
+    let r = post(
+        &w,
+        "/ui/password",
+        Some(&admin),
+        &[("dn", ALICE), ("csrf", &token), ("new", "reset-by-admin")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(
+        r.headers.get(header::SET_COOKIE).is_none(),
+        "the admin's own cookie is kept"
+    );
+    assert!(binds(&w, "reset-by-admin"));
+    assert_eq!(
+        get(&w, "/ui/entry", Some(&alice)).await.status,
+        StatusCode::SEE_OTHER,
+        "alice's open login stops working"
+    );
+    assert_eq!(
+        get(&w, "/ui/entry", Some(&admin)).await.status,
+        StatusCode::OK
+    );
+    // Kept in the entry's history, with who did it.
+    let e = w.dir.store().get(ALICE).unwrap().unwrap();
+    assert_eq!(e.first("modifiersName"), Some("cn=admin,dc=example,dc=org"));
+}
+
+#[tokio::test]
+async fn login_needs_the_token_of_our_own_login_page() {
+    let w = world();
+    let creds = [("user", "alice"), ("password", "secret123")];
+    // No cookie, no token: another site's form.
+    let r = post(&w, "/ui/login", None, &creds).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(r.headers.get(header::SET_COOKIE).is_some_and(|c| !c.to_str().unwrap().starts_with("talaan_session")));
+    // A token from one login page with another page's cookie.
+    let a = get(&w, "/ui/login", None).await;
+    let b = get(&w, "/ui/login", None).await;
+    let b_cookie = b.headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let mut f = creds.to_vec();
+    let a_token = csrf_in(&a.body);
+    f.push(("csrf", &a_token));
+    let r = post(&w, "/ui/login", Some(&b_cookie), &f).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // Its own page's token: logged in.
+    assert_eq!(login_post(&w, &creds).await.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn an_admin_password_change_ends_admin_logins() {
+    let w = world();
+    let admin = login(&w, "cn=admin,dc=example,dc=org", "adminpw").await;
+    assert_eq!(get(&w, "/ui/entry", Some(&admin)).await.status, StatusCode::OK);
+    // Another member, or a restart, with the same admin password: still logged in.
+    let same = world_with("adminpw");
+    assert_eq!(get(&same, "/ui/entry", Some(&admin)).await.status, StatusCode::OK);
+    // After the admin password changed: the old admin login no longer works.
+    let changed = world_with("another-adminpw");
+    assert_eq!(
+        get(&changed, "/ui/entry", Some(&admin)).await.status,
+        StatusCode::SEE_OTHER
     );
 }
