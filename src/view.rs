@@ -219,7 +219,9 @@ pub fn history(dn: &str, events: &[DirectoryEvent]) -> String {
     if events.is_empty() {
         return "<p>No recorded changes.</p>".into();
     }
-    let mut h = String::from(r#"<ol class="log" reversed>"#);
+    // Each line shows the directory's change number, the one time travel (`as_of`) uses, rather
+    // than a per-entry count that would not match the amber page's "change #N".
+    let mut h = String::from(r#"<ul class="log">"#);
     // The state before each event is the state after the one before it.
     let befores: Vec<Option<&Entry>> = std::iter::once(None)
         .chain(events.iter().map(|e| e.entry.as_ref()))
@@ -244,7 +246,7 @@ pub fn history(dn: &str, events: &[DirectoryEvent]) -> String {
             .unwrap_or_default();
         let _ = write!(
             h,
-            r#"<li><span class="what">{what}{moved}</span>{detail} by <span class="dn">{actor}</span>, {at}
+            r#"<li><span class="seq">#{seq}</span> <span class="what">{what}{moved}</span>{detail} by <span class="dn">{actor}</span>, {at}
 <a href="/ui/entry?dn={d}&as_of={seq}">See it then</a></li>"#,
             actor = esc(&ev.actor),
             at = when(ev.at_ms),
@@ -252,7 +254,7 @@ pub fn history(dn: &str, events: &[DirectoryEvent]) -> String {
             seq = ev.seq,
         );
     }
-    h.push_str("</ol>");
+    h.push_str("</ul>");
     h
 }
 

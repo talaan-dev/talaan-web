@@ -225,6 +225,22 @@ async fn browse_edit_time_travel_and_csrf() {
 
     let hist = get(&w, &format!("/ui/history?dn={}", q(ALICE)), Some(&admin)).await;
     assert!(hist.body.contains("Created") && hist.body.contains("Changed"));
+    // Each line shows the directory's change number, the same one its "See it then" link uses
+    // (the amber page says "change #N"), and the list itself is not numbered 1, 2, 3.
+    assert!(!hist.body.contains("<ol"), "no per-entry numbering");
+    let seqs: Vec<&str> = hist
+        .body
+        .split(r#"<span class="seq">#"#)
+        .skip(1)
+        .map(|r| r.split('<').next().unwrap())
+        .collect();
+    let links: Vec<&str> = hist
+        .body
+        .split("&as_of=")
+        .skip(1)
+        .map(|r| r.split('"').next().unwrap())
+        .collect();
+    assert!(!seqs.is_empty() && seqs == links, "{seqs:?} vs {links:?}");
     assert!(
         hist.body.contains("mail, sn"),
         "names what changed: {}",
