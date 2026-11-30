@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   a browser in to an account of its choosing.
 
 ### Changed
+- A user's web logins also end once when a hash migrated from another directory is upgraded to Argon2id at their
+  next LDAP login (the stored password changes).
 - Cookies from 0.4.1 and earlier are no longer accepted (the format gained the stamp), so everyone logs in once
   after the upgrade.
 - Needs talaan-core 0.4.4.

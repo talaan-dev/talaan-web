@@ -99,7 +99,11 @@ async fn post(w: &World, uri: &str, cookie: Option<&str>, form: &[(&str, &str)])
 async fn login_post(w: &World, form: &[(&str, &str)]) -> Res {
     let page = get(w, "/ui/login", None).await;
     let set = page.headers[header::SET_COOKIE].to_str().unwrap();
-    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Path=/ui/login"));
+    assert!(
+        set.contains("HttpOnly")
+            && set.contains("SameSite=Strict")
+            && set.contains("Path=/ui/login")
+    );
     let cookie = set.split(';').next().unwrap().to_string();
     let token = csrf_in(&page.body);
     let mut f = form.to_vec();
@@ -108,7 +112,11 @@ async fn login_post(w: &World, form: &[(&str, &str)]) -> Res {
 }
 
 async fn login(w: &World, user: &str, pw: &str) -> String {
-    let r = login_post(w, &[("user", user), ("password", pw), ("next", "/ui/entry")]).await;
+    let r = login_post(
+        w,
+        &[("user", user), ("password", pw), ("next", "/ui/entry")],
+    )
+    .await;
     assert_eq!(
         r.status,
         StatusCode::SEE_OTHER,
@@ -475,28 +483,56 @@ async fn login_needs_the_token_of_our_own_login_page() {
     // No cookie, no token: another site's form.
     let r = post(&w, "/ui/login", None, &creds).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
-    assert!(r.headers.get(header::SET_COOKIE).is_some_and(|c| !c.to_str().unwrap().starts_with("talaan_session")));
+    assert!(
+        r.headers
+            .get(header::SET_COOKIE)
+            .is_some_and(|c| !c.to_str().unwrap().starts_with("talaan_session"))
+    );
     // A token from one login page with another page's cookie.
     let a = get(&w, "/ui/login", None).await;
     let b = get(&w, "/ui/login", None).await;
-    let b_cookie = b.headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let b_cookie = b.headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
     let mut f = creds.to_vec();
     let a_token = csrf_in(&a.body);
     f.push(("csrf", &a_token));
     let r = post(&w, "/ui/login", Some(&b_cookie), &f).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
-    // Its own page's token: logged in.
-    assert_eq!(login_post(&w, &creds).await.status, StatusCode::SEE_OTHER);
+    // Its own page's token: logged in, and the spent nonce cookie is cleared.
+    let r = login_post(&w, &creds).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let set: Vec<_> = r
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert!(set.iter().any(|c| c.starts_with("talaan_session=")));
+    assert!(
+        set.iter()
+            .any(|c| c.starts_with("talaan_login=;") && c.contains("Max-Age=0"))
+    );
 }
 
 #[tokio::test]
 async fn an_admin_password_change_ends_admin_logins() {
     let w = world();
     let admin = login(&w, "cn=admin,dc=example,dc=org", "adminpw").await;
-    assert_eq!(get(&w, "/ui/entry", Some(&admin)).await.status, StatusCode::OK);
+    assert_eq!(
+        get(&w, "/ui/entry", Some(&admin)).await.status,
+        StatusCode::OK
+    );
     // Another member, or a restart, with the same admin password: still logged in.
     let same = world_with("adminpw");
-    assert_eq!(get(&same, "/ui/entry", Some(&admin)).await.status, StatusCode::OK);
+    assert_eq!(
+        get(&same, "/ui/entry", Some(&admin)).await.status,
+        StatusCode::OK
+    );
     // After the admin password changed: the old admin login no longer works.
     let changed = world_with("another-adminpw");
     assert_eq!(

@@ -297,7 +297,8 @@ fn login_form(w: &Web, next: &str, msg: &str, nonce: &str) -> String {
 fn login_response(w: &Web, status: StatusCode, next: &str, msg: &str) -> Response {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let mut r = html(status, login_form(w, next, msg, &nonce));
-    let mut c = format!("{LOGIN_COOKIE}={nonce}; Path=/ui/login; HttpOnly; SameSite=Strict; Max-Age=900");
+    let mut c =
+        format!("{LOGIN_COOKIE}={nonce}; Path=/ui/login; HttpOnly; SameSite=Strict; Max-Age=900");
     if w.secure {
         c.push_str("; Secure");
     }
@@ -366,6 +367,13 @@ async fn login(
     };
     let mut r = Redirect::to(&next).into_response();
     r.headers_mut().insert(header::SET_COOKIE, v);
+    // The login form's nonce is spent.
+    r.headers_mut().append(
+        header::SET_COOKIE,
+        HeaderValue::from_static(
+            "talaan_login=; Path=/ui/login; HttpOnly; SameSite=Strict; Max-Age=0",
+        ),
+    );
     r
 }
 
