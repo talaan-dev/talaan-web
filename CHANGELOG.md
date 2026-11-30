@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-01
+
+### Added
+- **`spa_router(assets_dir)`: serves talaan-web-tailwind's built files under `/ui`**, next to the API router
+  (`UiMode::ApiOnly`), as its `docs/API-NEEDS.md` asks:
+  - files through tower-http's `ServeDir` (no hand-made path joins, so nothing outside `assets_dir` is reachable);
+  - a page the app routes (any other `GET /ui/…` asking for `text/html`) gets `index.html`; a missing file that
+    isn't a page is a 404, and `/ui/api/…` is never answered with `index.html`;
+  - every `index.html` carries a fresh CSP style nonce (244 random bits) in its `csp-nonce` meta tag and in
+    `style-src`, and is never cached; hashed files under `/ui/assets/` are cached for a year (`immutable`);
+  - the `/ui` headers: a strict Content-Security-Policy (no inline scripts, no `unsafe-inline`), `nosniff`,
+    `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and `Permissions-Policy`.
+  It fails to start when `assets_dir` has no `index.html`.
+
 ## [0.5.0] - 2026-12-01
 
 ### Added
