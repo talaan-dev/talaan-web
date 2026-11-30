@@ -12,7 +12,8 @@ HTTP listener.
 - **History**: every change to an entry, who made it, when, and which attributes it touched.
 - **Time travel**: see any entry, and what was under it, as it was at a change number or a moment. The page turns
   amber so you can't mistake the past for now.
-- **Change**: edit attributes as `name: value` lines, add and delete entries, set passwords, unlock accounts.
+- **Change**: edit attributes as `name: value` lines, add and delete entries, set passwords, unlock accounts. Changing
+  your own password asks for the current one; any password change ends that user's other logins.
 
 Every action runs as the logged-in user: the same access rules, lockout and rate limits as LDAP, and every change is
 recorded with that user as the actor. Logins are signed cookies (HttpOnly, SameSite=Strict, 8 hours) with a CSRF

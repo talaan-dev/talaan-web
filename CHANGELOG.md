@@ -13,12 +13,12 @@ All notable changes to this project are documented here. The format follows
     towards the account lockout;
   - setting someone else's password (a reset by an admin or a delegated user, as the access rules allow) needs no
     current password, and the entry's history keeps who did it (`modifiersName`).
-- **A password change ends the user's other logins** (Patrick's MEDIUM-3). The signed login cookie now carries a
+- **A password change ends the user's other logins** (found by Patrick). The signed login cookie now carries a
   keyed stamp of the user's stored password, checked on every request. Any change, from the web UI, LDAP, SCIM or an
   admin reset, logs out every older session of that user. Whoever changed their own password stays logged in with a
   new cookie. Admin logins carry the admin password's epoch (talaan-core 0.4.4 `Directory::admin_epoch`), so changing
   the configured admin password ends them too. The check is stateless, so it works on every cluster member.
-- **The login form has a CSRF token** (Patrick's LOW-7). The login page sets a short-lived `talaan_login` cookie
+- **The login form has a CSRF token** (found by Patrick). The login page sets a short-lived `talaan_login` cookie
   (`SameSite=Strict`, `Path=/ui/login`, 15 minutes), and the form must carry its token, so another site can't log
   a browser in to an account of its choosing.
 
