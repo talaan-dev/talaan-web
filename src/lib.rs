@@ -11,6 +11,7 @@
 // Handlers return the Response they would send anyway as the error.
 #![allow(clippy::result_large_err)]
 
+mod api;
 mod session;
 mod text;
 mod view;
@@ -39,6 +40,27 @@ const COOKIE: &str = "talaan_session";
 const LOGIN_COOKIE: &str = "talaan_login";
 const SESSION_HOURS: u64 = 8;
 
+/// Which web UI the server offers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UiMode {
+    /// The server-rendered pages under /ui (this crate). No /ui/api.
+    #[default]
+    Classic,
+    /// Only /ui/api (JSON, for talaan-web-tailwind); the server serves that UI's static files.
+    ApiOnly,
+}
+
+/// The cluster's status as JSON (talaan-raft's `Status`), for admins' GET /ui/api/cluster.
+/// `None` from the function: this server isn't clustered.
+#[derive(Clone)]
+pub struct ClusterStatus(pub Arc<dyn Fn() -> Option<serde_json::Value> + Send + Sync>);
+
+impl std::fmt::Debug for ClusterStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClusterStatus(..)")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WebConfig {
     /// Signs login cookies. Give every cluster member the same one (read it from a file, not
@@ -46,12 +68,17 @@ pub struct WebConfig {
     pub session_secret: Option<Vec<u8>>,
     /// Mark the cookie `Secure` (set when users reach the UI over HTTPS).
     pub secure_cookie: bool,
+    /// The classic pages, or only the JSON API for the Tailwind UI.
+    pub ui: UiMode,
+    /// For GET /ui/api/cluster (admins). Unset: "not clustered".
+    pub cluster: Option<ClusterStatus>,
 }
 
 struct Web {
     dir: Arc<Directory>,
     secret: Vec<u8>,
     secure: bool,
+    cluster: Option<ClusterStatus>,
 }
 
 pub fn router(dir: Arc<Directory>, cfg: WebConfig) -> Router {
@@ -64,7 +91,11 @@ pub fn router(dir: Arc<Directory>, cfg: WebConfig) -> Router {
         dir,
         secret,
         secure: cfg.secure_cookie,
+        cluster: cfg.cluster,
     });
+    if cfg.ui == UiMode::ApiOnly {
+        return api::routes(web);
+    }
     Router::new()
         .route("/ui", get(|| async { Redirect::to("/ui/entry") }))
         .route("/ui/", get(|| async { Redirect::to("/ui/entry") }))
@@ -1121,5 +1152,7 @@ async fn unlock(
     .await
 }
 
+#[cfg(test)]
+mod api_tests;
 #[cfg(test)]
 mod tests;

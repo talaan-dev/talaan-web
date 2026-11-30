@@ -11,10 +11,11 @@ keywords = ["ldap", "directory", "talaan", "admin", "ui"]
 
 [dependencies]
 talaan-core = "0.4.4"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "form", "query", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "form", "query", "json", "tokio"] }
 base64 = "0.23.1"
 hmac = "0.13.0"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11.2"
 tokio = { version = "1.54.1", features = ["rt"] }
 uuid = { version = "1.29.3", features = ["v4"] }

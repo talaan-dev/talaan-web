@@ -47,6 +47,7 @@ fn world_with(admin_pw: &str) -> World {
         WebConfig {
             session_secret: Some(b"test-secret".to_vec()),
             secure_cookie: false,
+            ..Default::default()
         },
     );
     World {
