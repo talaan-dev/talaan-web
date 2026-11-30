@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-01
+
+### Added
+- **`/ui/api`, the JSON API for talaan-web-tailwind** (`WebConfig::ui = UiMode::ApiOnly`; the default `Classic` keeps
+  the server-rendered pages and serves no API). It follows the client's contract (talaan-web-tailwind
+  `docs/API-NEEDS.md` and `src/api/types.ts`): sign-in and sign-out, `me`, search, an entry's history, the change
+  feed, edits, your own password, password resets, unlocking, rights, the timeline and the cluster status.
+  - Same login cookie and checks as the pages (signed, password-stamped, 8 hours). Every write needs the
+    `x-csrf-token` header and a same-site request (`Sec-Fetch-Site`, or `Origin` matching `Host`; with a Secure
+    cookie the `Origin` must be `https://`). Every call is rate-limited like LDAP.
+  - Answers are `no-store`, with no CORS; errors are `application/problem+json` with `urn:talaan:problem:*` types.
+  - `userPassword` (with any option, such as `userPassword;x`) changes only through the password endpoints; your own
+    needs the current one.
+  - **Directory managers** (talaan-core 0.4.6 `is_directory_manager`: the configured admin, or anyone the rules let
+    read and write every naming context) get `can.admin`, the People, Groups and History sections, and the change
+    feed. Worked out on every request, so leaving the group ends it at once. The cluster status and unlocking are
+    the configured admin's alone, shown by `can.configured_admin`. Everyone else's sections are Org and Me; every endpoint still checks each request.
+  - Cluster member URLs never carry `user:password@`.
+
+### Changed
+- **Breaking:** `WebConfig` has new fields, `ui` and `cluster` (`ClusterStatus`, a callback returning the Raft status
+  as JSON). Build it with `..Default::default()`.
+- talaan-core 0.4.6.
+
 ## [0.4.2] - 2026-12-01
 
 ### Security
