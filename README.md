@@ -2,6 +2,8 @@
 
 The web UI for Talaan: browse, search, edit and time-travel the directory in a browser.
 
+**Docs:** [Web UI](https://talaan-dev.github.io/docs/guides/web-ui.html).
+
 Part of [Talaan](https://github.com/talaan-dev/talaan), a lightweight LDAPv3 + SCIM directory server with a full
 change history. The UI is a module of the server (off by default: `[modules] web = true`), served under `/ui` on its
 HTTP listener.
@@ -22,7 +24,7 @@ Try it: `cargo run --example demo`, then open http://127.0.0.1:8099/ui (`cn=admi
 
 ```toml
 [dependencies]
-talaan-web = { git = "https://github.com/talaan-dev/talaan-web", tag = "v0.4.0" }
+talaan-web = "0.4.0"
 ```
 
 License: Apache-2.0
