@@ -632,3 +632,60 @@ async fn each_mode_serves_only_its_own_routes() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::NOT_FOUND, "classic: no /ui/api");
 }
+
+#[tokio::test]
+async fn rights_and_timeline_follow_core() {
+    let w = world(None);
+    let (alice, _) = sign_in(&w, "alice", "alice-secret-1").await;
+    let get = |uri: String, c: String| {
+        let w = &w;
+        async move { call(w, "GET", &uri, Some(&c), None, &[]).await.json }
+    };
+    // Your own entry (built-in rules): your password, by Password Modify only; no edits.
+    let own = get(
+        format!("/ui/api/rights?dn={}", view::q(ALICE)),
+        alice.clone(),
+    )
+    .await;
+    assert_eq!(own["change_own_password"], true);
+    assert_eq!(own["reset_password"], false);
+    assert_eq!(own["write"], "nothing");
+    // Someone else's: no reset for a plain user.
+    let other = get(format!("/ui/api/rights?dn={}", view::q(BOB)), alice.clone()).await;
+    assert_eq!(other["reset_password"], false);
+    // A DN that doesn't exist answers like one that does (no probing).
+    let ghost = get(
+        format!(
+            "/ui/api/rights?dn={}",
+            view::q("uid=ghost,ou=people,dc=example,dc=org")
+        ),
+        alice.clone(),
+    )
+    .await;
+    assert_eq!(ghost, other);
+    // me.can.write is your own entry's.
+    let me = get("/ui/api/me".into(), alice.clone()).await;
+    assert_eq!(me["can"]["write"], own["write"]);
+    // The admin: resets anyone's; writes all but server-kept attributes.
+    let (admin, _) = sign_in(&w, ADMIN, "adminpw").await;
+    let r = get(
+        format!("/ui/api/rights?dn={}", view::q(ALICE)),
+        admin.clone(),
+    )
+    .await;
+    assert_eq!(r["reset_password"], true);
+    assert!(
+        r["write"]["all_except"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("entryuuid"))
+    );
+    // The scrubber's bounds.
+    let t = get("/ui/api/timeline".into(), alice.clone()).await;
+    let (first, head) = (
+        t["first"]["seq"].as_u64().unwrap(),
+        t["head"]["seq"].as_u64().unwrap(),
+    );
+    assert!(first >= 1 && head >= first, "{t}");
+    assert!(t["head"]["at_ms"].as_u64().unwrap() > 0);
+}

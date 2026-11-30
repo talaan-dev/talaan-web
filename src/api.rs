@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use talaan_core::{
     AsOf, Client, DirError, DirectoryEvent, Entry, EventKind, LOCKED_UNTIL, Modification,
-    Principal, Scope, SearchEnd, domain::dn, domain::filter,
+    Principal, Scope, SearchEnd, Visible, Writable, domain::dn, domain::filter,
 };
 
 /// The shortest new password this server accepts (the password-quality policy comes in 0.6.0).
@@ -43,6 +43,8 @@ pub(crate) fn routes(web: Arc<Web>) -> Router {
         .route("/ui/api/password/reset", post(reset))
         .route("/ui/api/unlock", post(unlock))
         .route("/ui/api/cluster", get(cluster))
+        .route("/ui/api/rights", get(rights))
+        .route("/ui/api/timeline", get(timeline))
         .route("/ui/api/{*rest}", axum::routing::any(not_found))
         .layer(middleware::from_fn_with_state(web.clone(), guard))
         .with_state(web)
@@ -237,6 +239,24 @@ fn event_json(ev: &DirectoryEvent) -> Value {
     })
 }
 
+/// core's `Visible` as the contract's `Grant`: "all", "nothing" or {"only": [..]}.
+fn grant_json(v: &Visible) -> Value {
+    match v {
+        Visible::All => json!("all"),
+        Visible::Nothing => json!("nothing"),
+        Visible::Only(list) => json!({ "only": list }),
+    }
+}
+
+/// core's `Writable`: "nothing", {"only": [..]} or {"all_except": [..]}.
+fn writable_json(w: &Writable) -> Value {
+    match w {
+        Writable::Nothing => json!("nothing"),
+        Writable::Only(list) => json!({ "only": list }),
+        Writable::All { except } => json!({ "all_except": except }),
+    }
+}
+
 fn with_search_limit(mut r: Response, end: SearchEnd) -> Response {
     let v = match end {
         SearchEnd::Complete => return r,
@@ -340,22 +360,27 @@ async fn whoami(
     let csrf = me.csrf(&w);
     let d = w.dir.clone();
     let (who, target) = (me.who.clone(), me.dn.clone());
-    let attrs = if admin {
+    let found = blocking(move || {
+        let write = d.rights(&who, &target)?.write;
         // The configured admin is not an entry.
-        json!({})
-    } else {
-        match blocking(move || {
+        let entry = if admin {
+            None
+        } else {
             let all = talaan_core::Filter::Present("objectClass".into());
-            d.search(&who, &target, Scope::Base, &all, &[], None)
-        })
-        .await
-        {
-            Ok(found) => found
-                .first()
-                .map(|e| entry_json(e)["attributes"].clone())
+            d.search(&who, &target, Scope::Base, &all, &[], None)?
+                .into_iter()
+                .next()
+        };
+        Ok((write, entry))
+    })
+    .await;
+    let (write, attrs) = match found {
+        Ok((w, e)) => (
+            writable_json(&w),
+            e.map(|e| entry_json(&e)["attributes"].clone())
                 .unwrap_or_else(|| json!({})),
-            Err(e) => return dir_problem(e),
-        }
+        ),
+        Err(e) => return dir_problem(e),
     };
     let mut sections = vec!["people", "org", "groups", "me"];
     if admin {
@@ -371,9 +396,8 @@ async fn whoami(
         "can": {
             "admin": admin,
             "sections": sections,
-            // shortcut: "nothing" until talaan-core's rights() (core#11) says what may be
-            // written; never more than modify() accepts.
-            "write": "nothing",
+            // Your own entry, from core's rights(): never more than modify() accepts.
+            "write": write,
         },
         "features": { "must_change_at_next_login": false },
     }))
@@ -782,6 +806,55 @@ async fn unlock(
     .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => dir_problem(e),
+    }
+}
+
+async fn rights(
+    State(w): State<Arc<Web>>,
+    h: HeaderMap,
+    client: Option<axum::Extension<Client>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let me = match signed_in(&w, &h, client_of(client)) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let Some(target) = q.get("dn").cloned() else {
+        return problem(StatusCode::BAD_REQUEST, "bad-request", "dn is required");
+    };
+    let d = w.dir.clone();
+    // As the signed-in user, from the rules only: the answer doesn't tell whether `dn` exists.
+    match blocking(move || d.rights(&me.who, &target)).await {
+        Ok(r) => Json(json!({
+            "read": grant_json(&r.read),
+            "write": writable_json(&r.write),
+            "add": r.add,
+            "delete": r.delete,
+            "change_own_password": r.change_own_password,
+            "reset_password": r.reset_password,
+        }))
+        .into_response(),
+        Err(e) => dir_problem(e),
+    }
+}
+
+async fn timeline(
+    State(w): State<Arc<Web>>,
+    h: HeaderMap,
+    client: Option<axum::Extension<Client>>,
+) -> Response {
+    let me = match signed_in(&w, &h, client_of(client)) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let d = w.dir.clone();
+    match blocking(move || d.timeline(&me.who)).await {
+        Ok(t) => Json(json!({
+            "first": { "seq": t.first.seq, "at_ms": t.first.at_ms },
+            "head": { "seq": t.head.seq, "at_ms": t.head.at_ms },
+        }))
+        .into_response(),
         Err(e) => dir_problem(e),
     }
 }
