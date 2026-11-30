@@ -541,3 +541,34 @@ async fn an_admin_password_change_ends_admin_logins() {
         StatusCode::SEE_OTHER
     );
 }
+
+/// HIGH-34 (GHSA-g898-9h32-wpw2): a filter on userPassword matches nothing through the web UI's
+/// search, for a user and for the admin, so no hash can be read out a character at a time.
+#[tokio::test]
+async fn search_filters_never_match_passwords() {
+    let w = world();
+    let alice = login(&w, "alice", "secret123").await;
+    let admin = login(&w, "cn=admin,dc=example,dc=org", "adminpw").await;
+    for who in [&alice, &admin] {
+        for f in [
+            "(userPassword=*)",
+            "(userPassword={*)",
+            "(userPassword>={)",
+            "(&(uid=alice)(userPassword=*))",
+            "(userPassword;x=*)",
+        ] {
+            let s = get(&w, &format!("/ui/search?filter={}", q(f)), Some(who)).await;
+            assert_eq!(s.status, StatusCode::OK, "{f}");
+            assert!(s.body.contains("No entries match"), "{f}");
+            assert!(!s.body.contains(&esc(ALICE)), "{f}");
+        }
+    }
+    // Ordinary filters still find her.
+    let s = get(
+        &w,
+        &format!("/ui/search?filter={}", q("(uid=alice)")),
+        Some(&alice),
+    )
+    .await;
+    assert!(s.body.contains(&esc(ALICE)));
+}
