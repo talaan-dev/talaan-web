@@ -12,6 +12,8 @@
 #![allow(clippy::result_large_err)]
 
 mod api;
+mod spa;
+pub use spa::spa_router;
 mod session;
 mod text;
 mod view;
