@@ -132,7 +132,7 @@ async fn not_found() -> Response {
 async fn guard(State(w): State<Arc<Web>>, req: Request, next: Next) -> Response {
     let write = !matches!(*req.method(), Method::GET | Method::HEAD);
     if write {
-        if let Err(r) = same_site(req.headers()) {
+        if let Err(r) = same_site(req.headers(), w.secure) {
             return harden(r);
         }
         // Signing in has no session yet: the same-site check above is its CSRF defence.
@@ -161,7 +161,9 @@ async fn guard(State(w): State<Arc<Web>>, req: Request, next: Next) -> Response 
 /// A write from a browser must come from this origin. `Sec-Fetch-Site` is decisive when sent
 /// (every value must be `same-origin`); otherwise `Origin` must name the request's own host.
 /// Neither: refused (use /api/v1).
-fn same_site(h: &HeaderMap) -> Result<(), Response> {
+/// `https_only`: the server marks its cookie Secure, so its pages are HTTPS and an `http://` Origin on
+/// the same host is another origin (Patrick).
+fn same_site(h: &HeaderMap, https_only: bool) -> Result<(), Response> {
     let mut fetch_site = h.get_all("sec-fetch-site").iter().peekable();
     if fetch_site.peek().is_some() {
         return if fetch_site.all(|v| v.as_bytes() == b"same-origin") {
@@ -174,8 +176,11 @@ fn same_site(h: &HeaderMap) -> Result<(), Response> {
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok());
     match (origin, host) {
         (Some(o), Some(host))
-            if o.split_once("://")
-                .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(host)) =>
+            if o.split_once("://").is_some_and(|(scheme, rest)| {
+                rest.eq_ignore_ascii_case(host)
+                    && (scheme.eq_ignore_ascii_case("https")
+                        || (!https_only && scheme.eq_ignore_ascii_case("http")))
+            }) =>
         {
             Ok(())
         }
@@ -401,6 +406,8 @@ async fn whoami(
         "csrf": csrf,
         "can": {
             "admin": manager,
+            // Admin-only actions (unlock, cluster) go by this, never by `admin` (Patrick).
+            "configured_admin": admin,
             "sections": sections,
             // Your own entry, from core's rights(): never more than modify() accepts.
             "write": write,
@@ -497,7 +504,12 @@ async fn history(
         return problem(StatusCode::BAD_REQUEST, "bad-request", "dn is required");
     };
     let d = w.dir.clone();
-    match blocking(move || d.history(&me.who, &target)).await {
+    match blocking(move || {
+        d.throttle(&me.client)?;
+        d.history(&me.who, &target)
+    })
+    .await
+    {
         Ok(evs) => Json(Value::Array(evs.iter().map(event_json).collect())).into_response(),
         Err(e) => dir_problem(e),
     }
@@ -520,7 +532,12 @@ async fn events(
         .unwrap_or(100)
         .min(MAX_EVENTS);
     let d = w.dir.clone();
-    match blocking(move || d.events_after(&me.who, after, limit)).await {
+    match blocking(move || {
+        d.throttle(&me.client)?;
+        d.events_after(&me.who, after, limit)
+    })
+    .await
+    {
         Ok(evs) => Json(Value::Array(evs.iter().map(event_json).collect())).into_response(),
         Err(e) => dir_problem(e),
     }
@@ -604,8 +621,10 @@ async fn modify(
     };
     let mut mods = Vec::with_capacity(changes.len());
     for c in changes {
-        // Passwords only through /ui/api/password(/reset), which check what they must.
-        if c.attr.eq_ignore_ascii_case("userPassword") {
+        // Passwords only through /ui/api/password(/reset), which check what they must; that
+        // includes any option of it (`userPassword;x`, Patrick).
+        let base = c.attr.split(';').next().unwrap_or_default().trim();
+        if base.eq_ignore_ascii_case("userPassword") {
             return problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "bad-request",
@@ -836,7 +855,12 @@ async fn rights(
     };
     let d = w.dir.clone();
     // As the signed-in user, from the rules only: the answer doesn't tell whether `dn` exists.
-    match blocking(move || d.rights(&me.who, &target)).await {
+    match blocking(move || {
+        d.throttle(&me.client)?;
+        d.rights(&me.who, &target)
+    })
+    .await
+    {
         Ok(r) => Json(json!({
             "read": grant_json(&r.read),
             "write": writable_json(&r.write),
@@ -860,7 +884,12 @@ async fn timeline(
         Err(r) => return r,
     };
     let d = w.dir.clone();
-    match blocking(move || d.timeline(&me.who)).await {
+    match blocking(move || {
+        d.throttle(&me.client)?;
+        d.timeline(&me.who)
+    })
+    .await
+    {
         Ok(t) => Json(json!({
             "first": { "seq": t.first.seq, "at_ms": t.first.at_ms },
             "head": { "seq": t.head.seq, "at_ms": t.head.at_ms },

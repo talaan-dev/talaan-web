@@ -393,17 +393,19 @@ async fn changing_your_own_password() {
 async fn passwords_only_through_their_endpoints_and_resets_follow_the_rules() {
     let w = world(None);
     let (alice, a_csrf) = sign_in(&w, "alice", "alice-secret-1").await;
-    // Not through PATCH, whoever asks.
-    let r = call(
-        &w,
-        "PATCH",
-        &format!("/ui/api/entry?dn={}", view::q(ALICE)),
-        Some(&alice),
-        Some(json!([{"op": "replace", "attr": "UserPassword", "values": ["x-password-1"]}])),
-        &[("x-csrf-token", &a_csrf)],
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Not through PATCH, whoever asks, nor as an option of it (Patrick).
+    for attr in ["UserPassword", "userPassword;x", " userpassword ;binary"] {
+        let r = call(
+            &w,
+            "PATCH",
+            &format!("/ui/api/entry?dn={}", view::q(ALICE)),
+            Some(&alice),
+            Some(json!([{"op": "replace", "attr": attr, "values": ["x-password-1"]}])),
+            &[("x-csrf-token", &a_csrf)],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{attr}");
+    }
     // A user may not reset someone else's (default rules).
     let r = call(
         &w,
@@ -734,6 +736,8 @@ async fn a_directory_manager_is_an_admin_only_while_the_rules_say_so() {
 
     // A manager: the admin views and the change feed, but not the configured admin's Cluster page.
     assert_eq!(can(&bob).await["admin"], true);
+    // Admin-only actions go by `configured_admin`, which a manager never has.
+    assert_eq!(can(&bob).await["configured_admin"], false);
     assert_eq!(can(&bob).await["sections"], manager);
     assert_eq!(get(&bob, "/ui/api/events").await.0, StatusCode::OK);
     assert_eq!(
@@ -755,6 +759,7 @@ async fn a_directory_manager_is_an_admin_only_while_the_rules_say_so() {
         (StatusCode::FORBIDDEN, "forbidden")
     );
     let (admin, _) = sign_in(&w, ADMIN, "adminpw").await;
+    assert_eq!(can(&admin).await["configured_admin"], true);
     assert_eq!(
         can(&admin).await["sections"],
         json!(["people", "groups", "org", "history", "cluster", "me"])
@@ -780,4 +785,43 @@ async fn a_directory_manager_is_an_admin_only_while_the_rules_say_so() {
     );
     assert_eq!(can(&alice).await["sections"], manager);
     assert_eq!(get(&alice, "/ui/api/events").await.0, StatusCode::OK);
+}
+
+/// Without Sec-Fetch-Site, `Origin` must match the host, and, when the cookie is Secure (an HTTPS
+/// site), its scheme must be https (Patrick).
+#[tokio::test]
+async fn an_http_origin_is_another_site_when_the_site_is_https() {
+    let sign_in_from = async |w: &W, origin: &str| {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/ui/api/session")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"username": "alice", "password": "alice-secret-1"}).to_string(),
+            ))
+            .unwrap();
+        w.app.clone().oneshot(req).await.unwrap().status()
+    };
+    let mut w = world(None);
+    let http = format!("http://{HOST}");
+    let https = format!("https://{HOST}");
+    // A plain-HTTP site (cookie not Secure): either scheme on the same host.
+    assert_eq!(sign_in_from(&w, &http).await, StatusCode::OK);
+    w.app = router(
+        w.dir.clone(),
+        WebConfig {
+            session_secret: Some(b"test-secret".to_vec()),
+            secure_cookie: true,
+            ui: UiMode::ApiOnly,
+            cluster: None,
+        },
+    );
+    assert_eq!(sign_in_from(&w, &http).await, StatusCode::FORBIDDEN);
+    assert_eq!(sign_in_from(&w, &https).await, StatusCode::OK);
+    assert_eq!(
+        sign_in_from(&w, "https://evil.example").await,
+        StatusCode::FORBIDDEN
+    );
 }
