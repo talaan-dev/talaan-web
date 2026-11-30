@@ -18,6 +18,12 @@ All notable changes to this project are documented here. The format follows
     `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and `Permissions-Policy`.
   It fails to start when `assets_dir` has no `index.html`.
 
+### Security
+- **talaan-core 0.4.7** (GHSA-g898-9h32-wpw2, High): a search filter on `userPassword` no longer matches anything,
+  so the search page and `/ui/api/search` can't be used to read password hashes a character at a time. Regression
+  tests cover both, with every filter type, `userPassword;x`, a user and the admin, and `asOf` (the tests fail on
+  talaan-core 0.4.6).
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

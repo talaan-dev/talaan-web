@@ -559,8 +559,8 @@ async fn search_filters_never_match_passwords() {
         ] {
             let s = get(&w, &format!("/ui/search?filter={}", q(f)), Some(who)).await;
             assert_eq!(s.status, StatusCode::OK, "{f}");
+            // Printed only for an empty result (the header names the signed-in user's DN).
             assert!(s.body.contains("No entries match"), "{f}");
-            assert!(!s.body.contains(&esc(ALICE)), "{f}");
         }
     }
     // Ordinary filters still find her.
