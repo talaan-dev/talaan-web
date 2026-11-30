@@ -34,6 +34,9 @@ use talaan_core::{
 use view::{Chrome, esc, q};
 
 const COOKIE: &str = "talaan_session";
+/// Set by the login page: its form's token must match it, so another site can't log a browser
+/// in to an account of its choosing (login CSRF).
+const LOGIN_COOKIE: &str = "talaan_login";
 const SESSION_HOURS: u64 = 8;
 
 #[derive(Debug, Clone, Default)]
@@ -136,13 +139,17 @@ impl Me {
 }
 
 fn cookie_value(h: &HeaderMap) -> Option<String> {
+    cookie_named(h, COOKIE)
+}
+
+fn cookie_named(h: &HeaderMap, name: &str) -> Option<String> {
     h.get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .find_map(|kv| {
             kv.trim()
-                .strip_prefix(&format!("{COOKIE}="))
+                .strip_prefix(&format!("{name}="))
                 .map(str::to_string)
         })
 }
@@ -152,13 +159,16 @@ fn me(w: &Web, h: &HeaderMap, client: Client) -> Option<Me> {
     let cookie = cookie_value(h)?;
     let s = Session::decode(&w.secret, &cookie, now_ms())?;
     let who = if s.admin {
+        if admin_stamp(w) != s.pw {
+            return None;
+        }
         Principal::Admin(s.dn.clone())
     } else {
         let e = w.dir.store().get(&s.dn).ok()??;
         let now = generalized_now();
         let locked = e.first(LOCKED_UNTIL).is_some_and(|u| u > now.as_str())
             || e.get("pwdAccountLockedTime").is_some();
-        if locked {
+        if locked || pw_stamp(w, &e) != s.pw {
             return None;
         }
         Principal::User(s.dn.clone())
@@ -169,6 +179,40 @@ fn me(w: &Web, h: &HeaderMap, client: Client) -> Option<Me> {
         cookie,
         client,
     })
+}
+
+/// See [`Session::pw`].
+fn pw_stamp(w: &Web, e: &Entry) -> String {
+    session::pw_stamp(&w.secret, e.get("userPassword").unwrap_or(&[]))
+}
+
+/// The admin's stamp: changes when the configured admin password does (on every member alike).
+fn admin_stamp(w: &Web) -> String {
+    session::pw_stamp(&w.secret, &[w.dir.admin_epoch().to_string()])
+}
+
+/// A login cookie for `dn`, stamped with its stored password as it is now.
+fn session_cookie(w: &Web, dn: String, admin: bool) -> Option<HeaderValue> {
+    let pw = if admin {
+        admin_stamp(w)
+    } else {
+        pw_stamp(w, &w.dir.store().get(&dn).ok()??)
+    };
+    let s = Session {
+        dn,
+        admin,
+        expires_ms: now_ms() + SESSION_HOURS * 3_600_000,
+        pw,
+    };
+    let mut cookie = format!(
+        "{COOKIE}={}; Path=/ui; HttpOnly; SameSite=Strict; Max-Age={}",
+        s.encode(&w.secret),
+        SESSION_HOURS * 3600
+    );
+    if w.secure {
+        cookie.push_str("; Secure");
+    }
+    HeaderValue::from_str(&cookie).ok()
 }
 
 fn client_of(ext: Option<axum::Extension<Client>>) -> Client {
@@ -231,23 +275,41 @@ fn safe_next(n: Option<&str>) -> String {
         .to_string()
 }
 
-fn login_form(w: &Web, next: &str, msg: &str) -> String {
+/// The login form's token for the `talaan_login` cookie's nonce.
+fn login_token(w: &Web, nonce: &str) -> String {
+    session::csrf(&w.secret, &format!("login:{nonce}"))
+}
+
+fn login_form(w: &Web, next: &str, msg: &str, nonce: &str) -> String {
     let body = format!(
         r#"<section class="login"><h1>Log in to the directory</h1>{msg}
-<form method="post" action="/ui/login">
+<form method="post" action="/ui/login">{t}
 <label for="u">User name or DN</label><input id="u" name="user" autocomplete="username" required autofocus>
 <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
 {n}<button>Log in</button></form></section>"#,
-        n = view::hidden("next", next)
+        n = view::hidden("next", next),
+        t = view::hidden("csrf", &login_token(w, nonce)),
     );
     view::page("Log in", &chrome(w, None, "", None), &body)
 }
 
+/// The login page, with a fresh `talaan_login` nonce cookie (15 minutes) for its form.
+fn login_response(w: &Web, status: StatusCode, next: &str, msg: &str) -> Response {
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let mut r = html(status, login_form(w, next, msg, &nonce));
+    let mut c =
+        format!("{LOGIN_COOKIE}={nonce}; Path=/ui/login; HttpOnly; SameSite=Strict; Max-Age=900");
+    if w.secure {
+        c.push_str("; Secure");
+    }
+    if let Ok(v) = HeaderValue::from_str(&c) {
+        r.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    r
+}
+
 async fn login_page(State(w): State<Arc<Web>>, Query(n): Query<Next>) -> Response {
-    html(
-        StatusCode::OK,
-        login_form(&w, &safe_next(n.next.as_deref()), ""),
-    )
+    login_response(&w, StatusCode::OK, &safe_next(n.next.as_deref()), "")
 }
 
 #[derive(Deserialize)]
@@ -255,15 +317,27 @@ struct LoginForm {
     user: String,
     password: String,
     next: Option<String>,
+    #[serde(default)]
+    csrf: String,
 }
 
 async fn login(
     State(w): State<Arc<Web>>,
+    h: HeaderMap,
     client: Option<axum::Extension<Client>>,
     Form(f): Form<LoginForm>,
 ) -> Response {
     let client = client_of(client);
     let next = safe_next(f.next.as_deref());
+    // Only the form our own login page served, in this browser, may log in.
+    let fresh = cookie_named(&h, LOGIN_COOKIE)
+        .is_some_and(|n| session::csrf_ok(&w.secret, &format!("login:{n}"), &f.csrf));
+    if !fresh {
+        let msg = view::error(&DirError::Unwilling(
+            "This login form has expired. Please log in again.".into(),
+        ));
+        return login_response(&w, StatusCode::FORBIDDEN, &next, &msg);
+    }
     let d = w.dir.clone();
     let user = f.user.trim().to_string();
     let r = run(move || {
@@ -283,27 +357,23 @@ async fn login(
             let msg = view::error(&DirError::Unwilling(
                 "That user name and password don't match.".into(),
             ));
-            return html(StatusCode::UNAUTHORIZED, login_form(&w, &next, &msg));
+            return login_response(&w, StatusCode::UNAUTHORIZED, &next, &msg);
         }
-        Err(e) => return html(status_of(&e), login_form(&w, &next, &view::error(&e))),
+        Err(e) => return login_response(&w, status_of(&e), &next, &view::error(&e)),
     };
-    let s = Session {
-        dn,
-        admin,
-        expires_ms: now_ms() + SESSION_HOURS * 3_600_000,
+    let Some(v) = session_cookie(&w, dn, admin) else {
+        let msg = view::error(&DirError::Unavailable("try again".into()));
+        return login_response(&w, StatusCode::SERVICE_UNAVAILABLE, &next, &msg);
     };
-    let mut cookie = format!(
-        "{COOKIE}={}; Path=/ui; HttpOnly; SameSite=Strict; Max-Age={}",
-        s.encode(&w.secret),
-        SESSION_HOURS * 3600
-    );
-    if w.secure {
-        cookie.push_str("; Secure");
-    }
     let mut r = Redirect::to(&next).into_response();
-    if let Ok(v) = HeaderValue::from_str(&cookie) {
-        r.headers_mut().insert(header::SET_COOKIE, v);
-    }
+    r.headers_mut().insert(header::SET_COOKIE, v);
+    // The login form's nonce is spent.
+    r.headers_mut().append(
+        header::SET_COOKIE,
+        HeaderValue::from_static(
+            "talaan_login=; Path=/ui/login; HttpOnly; SameSite=Strict; Max-Age=0",
+        ),
+    );
     r
 }
 
@@ -456,11 +526,17 @@ async fn entry(
             b,
             r#"<h2>Change</h2><p><a class="button" href="/ui/edit?dn={dq}">Edit attributes</a>
 <a class="button quiet" href="/ui/new?parent={dq}">Add an entry under it</a></p>
-<form method="post" action="/ui/password" class="stack">{h}{c}<label for="np">New password</label>
+<form method="post" action="/ui/password" class="stack">{h}{c}{cur}<label for="np">New password</label>
 <input id="np" name="new" type="password" autocomplete="new-password" required minlength="8"><button class="quiet">Set password</button></form>"#,
             dq = q(&e.dn),
             h = view::hidden("dn", &e.dn),
             c = view::hidden("csrf", &csrf),
+            cur = if is_own(&me, &e.dn) {
+                r#"<label for="cp">Current password</label>
+<input id="cp" name="current" type="password" autocomplete="current-password" required>"#
+            } else {
+                ""
+            },
         );
         if lock {
             let _ = write!(
@@ -888,6 +964,8 @@ struct DnForm {
     csrf: String,
     sure: Option<String>,
     new: Option<String>,
+    /// Your current password, required to change your own.
+    current: Option<String>,
 }
 
 async fn one_change(
@@ -961,16 +1039,30 @@ async fn delete(
     .await
 }
 
+/// Whether `me` is a user (not the configured admin) looking at their own entry.
+fn is_own(me: &Me, target: &str) -> bool {
+    matches!(me.who, Principal::User(_)) && dn::normalize(target).is_ok_and(|n| n == me.dn)
+}
+
+/// Set a password. Your own needs your current one (a wrong one counts towards lockout, as a
+/// failed login does); anyone else's is a reset, allowed by the access rules and kept in the
+/// entry's history. Either way every older login of that user stops working; after changing
+/// your own you stay logged in with a new cookie.
 async fn password(
     State(w): State<Arc<Web>>,
     h: HeaderMap,
     client: Option<axum::Extension<Client>>,
     Form(f): Form<DnForm>,
 ) -> Response {
-    one_change(
+    let client = client_of(client);
+    let own = me(&w, &h, client)
+        .filter(|m| is_own(m, &f.dn))
+        .map(|m| m.dn);
+    let ww = w.clone();
+    let mut r = one_change(
         w,
         h,
-        client_of(client),
+        client,
         f,
         "Password set.",
         |t| format!("/ui/entry?dn={}", q(t)),
@@ -978,11 +1070,30 @@ async fn password(
             let new = f.new.as_deref().filter(|p| p.len() >= 8).ok_or_else(|| {
                 DirError::Unwilling("Use a password of at least 8 characters.".into())
             })?;
-            d.password_modify(&me.client, &me.who, Some(&f.dn), None, Some(new))
+            let old = if is_own(me, &f.dn) {
+                Some(
+                    f.current
+                        .as_deref()
+                        .filter(|c| !c.is_empty())
+                        .ok_or_else(|| {
+                            DirError::Unwilling("Enter your current password.".into())
+                        })?,
+                )
+            } else {
+                None
+            };
+            d.password_modify(&me.client, &me.who, Some(&f.dn), old, Some(new))
                 .map(|_| ())
         },
     )
-    .await
+    .await;
+    if r.status() == StatusCode::SEE_OTHER
+        && let Some(dn) = own
+        && let Some(v) = session_cookie(&ww, dn, false)
+    {
+        r.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    r
 }
 
 async fn unlock(
