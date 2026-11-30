@@ -362,6 +362,7 @@ async fn whoami(
     let (who, target) = (me.who.clone(), me.dn.clone());
     let found = blocking(move || {
         let write = d.rights(&who, &target)?.write;
+        let manager = d.is_directory_manager(&who);
         // The configured admin is not an entry.
         let entry = if admin {
             None
@@ -371,30 +372,35 @@ async fn whoami(
                 .into_iter()
                 .next()
         };
-        Ok((write, entry))
+        Ok((write, manager, entry))
     })
     .await;
-    let (write, attrs) = match found {
-        Ok((w, e)) => (
+    let (write, manager, attrs) = match found {
+        Ok((w, m, e)) => (
             writable_json(&w),
+            m,
             e.map(|e| entry_json(&e)["attributes"].clone())
                 .unwrap_or_else(|| json!({})),
         ),
         Err(e) => return dir_problem(e),
     };
-    let mut sections = vec!["people", "org", "groups", "me"];
+    // Only shapes the UI: every endpoint checks again on each request. A directory manager gets the
+    // admin views (core: read-equivalent only); Cluster is the configured admin's alone, and a
+    // single server's Cluster page says so (404 not-clustered).
+    let mut sections = if manager {
+        vec!["people", "groups", "org", "history", "me"]
+    } else {
+        vec!["me", "org"]
+    };
     if admin {
-        sections.push("history");
-        if w.cluster.is_some() {
-            sections.push("cluster");
-        }
+        sections.insert(4, "cluster");
     }
     Json(json!({
         "dn": me.dn,
         "attributes": attrs,
         "csrf": csrf,
         "can": {
-            "admin": admin,
+            "admin": manager,
             "sections": sections,
             // Your own entry, from core's rights(): never more than modify() accepts.
             "write": write,
@@ -529,6 +535,7 @@ async fn cluster(
         Ok(m) => m,
         Err(r) => return r,
     };
+    // The configured admin's alone, never a directory manager's (Patrick).
     if !matches!(me.who, Principal::Admin(_)) {
         return dir_problem(DirError::InsufficientAccess);
     }
@@ -793,6 +800,10 @@ async fn unlock(
             "Send {\"dn\"} as JSON.",
         );
     };
+    // The configured admin's alone, never a directory manager's (Kyle, Patrick).
+    if !matches!(me.who, Principal::Admin(_)) {
+        return dir_problem(DirError::InsufficientAccess);
+    }
     let d = w.dir.clone();
     match blocking(move || {
         d.throttle(&me.client)?;

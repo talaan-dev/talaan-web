@@ -32,9 +32,18 @@ struct W {
 }
 
 fn world(cluster: Option<ClusterStatus>) -> W {
+    world_with(cluster, vec![])
+}
+
+/// With extra access rules on top of the defaults.
+fn world_with(cluster: Option<ClusterStatus>, acl: Vec<talaan_core::AclRule>) -> W {
     let tmp = tempfile::tempdir().unwrap();
     let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
-    let dir = Arc::new(Directory::new(Arc::new(store), vec![], SUFFIX, ADMIN, "adminpw").unwrap());
+    let dir = Arc::new(
+        Directory::new(Arc::new(store), vec![], SUFFIX, ADMIN, "adminpw")
+            .unwrap()
+            .with_acl(acl, true),
+    );
     dir.bootstrap(&[SUFFIX.to_string()]).unwrap();
     let root = Principal::Admin("cn=test".into());
     for (dn, uid) in [(ALICE, "alice"), (BOB, "bob")] {
@@ -688,4 +697,87 @@ async fn rights_and_timeline_follow_core() {
     );
     assert!(first >= 1 && head >= first, "{t}");
     assert!(t["head"]["at_ms"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn a_directory_manager_is_an_admin_only_while_the_rules_say_so() {
+    const MANAGERS: &str = "cn=managers,dc=example,dc=org";
+    let rule =
+        talaan_core::AclRule::new("", &format!("group:{MANAGERS}"), &["read", "write"], None)
+            .unwrap();
+    let w = world_with(None, vec![rule]);
+    let root = Principal::Admin("cn=test".into());
+    let members = |dn: &str| {
+        vec![talaan_core::Modification::Replace(
+            "member".into(),
+            vec![dn.to_string()],
+        )]
+    };
+    w.dir
+        .add(
+            &root,
+            Entry::new(MANAGERS)
+                .with("objectClass", &["groupOfNames"])
+                .with("member", &[BOB]),
+        )
+        .unwrap();
+    let (bob, bob_csrf) = sign_in(&w, "bob", "bob-secret-1").await;
+    let (alice, _) = sign_in(&w, "alice", "alice-secret-1").await;
+    let can =
+        async |c: &str| call(&w, "GET", "/ui/api/me", Some(c), None, &[]).await.json["can"].clone();
+    let get = async |c: &str, p: &str| {
+        let r = call(&w, "GET", p, Some(c), None, &[]).await;
+        (r.status, r.problem().to_string())
+    };
+    let manager = json!(["people", "groups", "org", "history", "me"]);
+    let user = json!(["me", "org"]);
+
+    // A manager: the admin views and the change feed, but not the configured admin's Cluster page.
+    assert_eq!(can(&bob).await["admin"], true);
+    assert_eq!(can(&bob).await["sections"], manager);
+    assert_eq!(get(&bob, "/ui/api/events").await.0, StatusCode::OK);
+    assert_eq!(
+        get(&bob, "/ui/api/cluster").await,
+        (StatusCode::FORBIDDEN, "forbidden".into())
+    );
+    // Unlocking accounts stays the configured admin's too.
+    let r = call(
+        &w,
+        "POST",
+        "/ui/api/unlock",
+        Some(&bob),
+        Some(json!({"dn": ALICE})),
+        &[("x-csrf-token", &bob_csrf)],
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.problem()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+    let (admin, _) = sign_in(&w, ADMIN, "adminpw").await;
+    assert_eq!(
+        can(&admin).await["sections"],
+        json!(["people", "groups", "org", "history", "cluster", "me"])
+    );
+    // Reading everything (the default rules) without writing everything is not enough.
+    assert_eq!(can(&alice).await["admin"], false);
+    assert_eq!(can(&alice).await["sections"], user);
+    for p in ["/ui/api/events", "/ui/api/cluster"] {
+        assert_eq!(
+            get(&alice, p).await,
+            (StatusCode::FORBIDDEN, "forbidden".into()),
+            "{p}"
+        );
+    }
+
+    // Moving the membership moves the status on the very next request, with the same cookies.
+    w.dir.modify(&root, MANAGERS, &members(ALICE)).unwrap();
+    assert_eq!(can(&bob).await["admin"], false);
+    assert_eq!(can(&bob).await["sections"], user);
+    assert_eq!(
+        get(&bob, "/ui/api/events").await,
+        (StatusCode::FORBIDDEN, "forbidden".into())
+    );
+    assert_eq!(can(&alice).await["sections"], manager);
+    assert_eq!(get(&alice, "/ui/api/events").await.0, StatusCode::OK);
 }
