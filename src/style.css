@@ -111,7 +111,8 @@ h2 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
 .kids { list-style: none; margin: 0; padding: 0; }
 .kids li { padding: .3rem 0; border-bottom: 1px dashed var(--rule); }
 
-.log { margin: 0; padding-left: 2.5rem; }
+.log { margin: 0; padding-left: 0; list-style: none; }
+.log .seq { font-family: var(--mono); color: var(--muted); display: inline-block; min-width: 3.5rem; }
 .log li { padding: .55rem 0; border-bottom: 1px solid var(--rule); }
 .log .what { font-weight: 600; }
 .log .attrs { font-family: var(--mono); font-size: .9rem; color: var(--muted); }
