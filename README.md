@@ -21,11 +21,18 @@ token on every form. The pages carry no scripts, and the Content-Security-Policy
 `[web] session_secret_file` to the same secret on every member, so a login works on any of them. In a cluster, a
 change made on a follower shows where the leader is.
 
+**The JSON API for the modern UI** (`UiMode::ApiOnly`): instead of these pages, the server offers only `/ui/api`, the
+contract [talaan-web-tailwind](https://github.com/talaan-dev/talaan-web-tailwind) is built on (its
+`docs/API-NEEDS.md`). The same login cookie and access rules apply, plus a CSRF header and a same-site check on every
+write; answers are never cached, there is no CORS, and errors are `application/problem+json`. A *directory manager*
+(the configured admin, or anyone the access rules let read and write the whole tree) gets the admin views and the
+change feed; the cluster page and unlocking accounts stay the configured admin's.
+
 Try it: `cargo run --example demo`, then open http://127.0.0.1:8099/ui (`cn=admin,dc=example,dc=org` / `adminpw`).
 
 ```toml
 [dependencies]
-talaan-web = "0.4.2"
+talaan-web = "0.5.0"
 ```
 
 License: Apache-2.0

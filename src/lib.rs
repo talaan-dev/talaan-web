@@ -50,7 +50,7 @@ pub enum UiMode {
     ApiOnly,
 }
 
-/// The cluster's status as JSON (talaan-raft's `Status`), for admins' GET /ui/api/cluster.
+/// The cluster's status as JSON (talaan-raft's `Status`), for the configured admin's GET /ui/api/cluster.
 /// `None` from the function: this server isn't clustered.
 #[derive(Clone)]
 pub struct ClusterStatus(pub Arc<dyn Fn() -> Option<serde_json::Value> + Send + Sync>);
@@ -70,7 +70,7 @@ pub struct WebConfig {
     pub secure_cookie: bool,
     /// The classic pages, or only the JSON API for the Tailwind UI.
     pub ui: UiMode,
-    /// For GET /ui/api/cluster (admins). Unset: "not clustered".
+    /// For GET /ui/api/cluster (the configured admin only). Unset: "not clustered".
     pub cluster: Option<ClusterStatus>,
 }
 
