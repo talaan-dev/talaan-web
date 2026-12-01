@@ -825,3 +825,47 @@ async fn an_http_origin_is_another_site_when_the_site_is_https() {
         StatusCode::FORBIDDEN
     );
 }
+
+/// HIGH-34 (GHSA-g898-9h32-wpw2): a filter on userPassword (any option) matches nothing through
+/// /ui/api/search, for a user and for the admin, now and as of a past time.
+#[tokio::test]
+async fn search_filters_never_match_passwords_now_or_in_the_past() {
+    let w = world(None);
+    let then = w.dir.store().head().unwrap().to_string();
+    let (alice, _) = sign_in(&w, "alice", "alice-secret-1").await;
+    let (admin, _) = sign_in(&w, ADMIN, "adminpw").await;
+    for who in [&alice, &admin] {
+        for f in [
+            "(userPassword=*)",
+            "(userPassword=alice-secret-1)",
+            "(userPassword={*)",
+            "(userPassword>={)",
+            "(userPassword<={ZZZ)",
+            "(&(uid=bob)(userPassword=*))",
+            "(userPassword;x=*)",
+        ] {
+            for as_of in [None, Some(then.as_str())] {
+                let mut uri = format!("/ui/api/search?filter={}", view::q(f));
+                if let Some(a) = as_of {
+                    uri.push_str(&format!("&asOf={a}"));
+                }
+                let r = call(&w, "GET", &uri, Some(who), None, &[]).await;
+                assert_eq!(
+                    (r.status, &r.json),
+                    (StatusCode::OK, &json!([])),
+                    "{f} {as_of:?}"
+                );
+            }
+        }
+    }
+    let r = call(
+        &w,
+        "GET",
+        &format!("/ui/api/search?filter={}", view::q("(uid=bob)")),
+        Some(&alice),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(r.json.as_array().map(Vec::len), Some(1));
+}
