@@ -837,6 +837,7 @@ async fn search_filters_never_match_passwords_now_or_in_the_past() {
     for who in [&alice, &admin] {
         for f in [
             "(userPassword=*)",
+            "(userPassword=alice-secret-1)",
             "(userPassword={*)",
             "(userPassword>={)",
             "(userPassword<={ZZZ)",
