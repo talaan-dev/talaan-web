@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-04
+
 ### Security
 - `spa_router` refuses to start when anything under `assets_dir` is a symlink (or another non-regular file):
   tower-http's `ServeDir` follows symlinks, so one could serve a file from outside `assets_dir`. Copy the UI's
