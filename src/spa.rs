@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use base64::Engine;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
@@ -26,6 +26,7 @@ struct Spa {
 /// router (`WebConfig { ui: UiMode::ApiOnly, .. }`). Fails when `assets_dir` has no index.html.
 pub fn spa_router(assets_dir: impl Into<PathBuf>) -> std::io::Result<Router> {
     let dir = assets_dir.into();
+    only_files_and_dirs(&dir)?;
     let index = std::fs::read_to_string(dir.join("index.html"))?;
     let spa = Arc::new(Spa {
         index,
@@ -37,6 +38,27 @@ pub fn spa_router(assets_dir: impl Into<PathBuf>) -> std::io::Result<Router> {
         .route("/ui/index.html", get(serve_index))
         .route("/ui/{*path}", get(file_or_page))
         .with_state(spa))
+}
+
+/// Refuses a symlink (or socket, device, ...) anywhere under `dir`: ServeDir follows symlinks, so
+/// one could serve a file from outside `assets_dir`. Copy the build with `cp -RL` to resolve them.
+fn only_files_and_dirs(dir: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
+        let t = std::fs::symlink_metadata(&p)?.file_type();
+        if t.is_dir() {
+            only_files_and_dirs(&p)?;
+        } else if !t.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{}: not a regular file or directory (a symlink?); the UI's files must be plain copies (cp -RL)",
+                    p.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn csp(nonce: Option<&str>) -> String {
@@ -270,6 +292,23 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(get(&app, "/ui/", "text/html").await.0, StatusCode::OK);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinks_anywhere_under_assets_dir() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "s").unwrap();
+        for at in ["leak", "assets/leak"] {
+            let d = dist();
+            let link = d.path().join("dist").join(at);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(outside.path().join("secret"), &link).unwrap();
+            let Err(e) = spa_router(d.path().join("dist")) else {
+                panic!("{at}: a symlink was accepted")
+            };
+            assert!(e.to_string().contains("not a regular file"), "{e}");
+        }
     }
 
     #[test]
