@@ -1019,5 +1019,37 @@ async fn the_password_policy_is_cores_reported_and_enforced() {
         );
     }
     assert_eq!(change("Good-Passw0rd-x").await.status, StatusCode::OK);
+
+    // core's default (an embedder without a policy): "no maximum" is sent as JS's largest exact
+    // integer, not usize::MAX, which a browser can't represent.
+    let tmp2 = tempfile::tempdir().unwrap();
+    let store2 = talaan_store_redb::RedbStore::open(&tmp2.path().join("t.redb")).unwrap();
+    let dir2 =
+        Arc::new(Directory::new(Arc::new(store2), vec![], SUFFIX, ADMIN, "adminpw").unwrap());
+    dir2.bootstrap(&[SUFFIX.to_string()]).unwrap();
+    let d = W {
+        app: router(
+            dir2.clone(),
+            WebConfig {
+                session_secret: Some(b"test-secret".to_vec()),
+                ui: UiMode::ApiOnly,
+                ..Default::default()
+            },
+        ),
+        dir: dir2,
+        _tmp: tmp2,
+    };
+    let (admin, _) = sign_in(&d, ADMIN, "adminpw").await;
+    let r = call(
+        &d,
+        "GET",
+        "/ui/api/password/policy",
+        Some(&admin),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(r.json["max_length"], json!(9007199254740991u64));
+    assert_eq!(r.json["min_length"], json!(1));
     let _ = csrf;
 }

@@ -732,9 +732,12 @@ async fn policy(
     }
     // The rules core enforces on every path (the binary's [password]), for the form's checklist.
     let p = w.dir.password_policy();
+    // JSON numbers are doubles in the browser: core's "no maximum" (usize::MAX) is sent as the
+    // largest exact one (2^53 - 1), which no password reaches anyway.
+    const JS_MAX_SAFE: usize = (1 << 53) - 1;
     Json(json!({
         "min_length": p.min_length,
-        "max_length": p.max_length,
+        "max_length": p.max_length.min(JS_MAX_SAFE),
         "require_classes": p.require_classes,
         "forbid_uid": p.forbid_uid,
     }))
