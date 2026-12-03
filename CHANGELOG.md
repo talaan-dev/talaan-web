@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] - 2026-12-03
+
+### Changed
+- **Web logins are counted as `http`.** The login form (`/ui/login`) and `/ui/api/session` check the password with
+  talaan-core 0.4.9's `bind_via(…, "http", …)`, so `talaan_logins_total` shows web-UI sign-ins, and a password
+  spray through the web UI, under `protocol="http"` instead of `ldap` (LOW-36, Patrick). Successes and failures
+  alike; a password change already counts as `password_change`.
+- talaan-core 0.4.9.
+
 ## [0.5.1] - 2026-12-01
 
 ### Added

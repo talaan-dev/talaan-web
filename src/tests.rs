@@ -19,18 +19,24 @@ fn world() -> World {
 
 /// A server with its own store and this admin password, sharing the session secret.
 fn world_with(admin_pw: &str) -> World {
+    world_observed(admin_pw, None)
+}
+
+fn world_observed(admin_pw: &str, observer: Option<Arc<dyn talaan_core::Observer>>) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
-    let dir = Arc::new(
-        Directory::new(
-            Arc::new(store),
-            vec![],
-            SUFFIX,
-            "cn=admin,dc=example,dc=org",
-            admin_pw,
-        )
-        .unwrap(),
-    );
+    let mut d = Directory::new(
+        Arc::new(store),
+        vec![],
+        SUFFIX,
+        "cn=admin,dc=example,dc=org",
+        admin_pw,
+    )
+    .unwrap();
+    if let Some(o) = observer {
+        d = d.with_observer(o);
+    }
+    let dir = Arc::new(d);
     dir.bootstrap(&[SUFFIX.to_string()]).unwrap();
     dir.add(
         &Principal::Admin("cn=test".into()),
@@ -573,4 +579,31 @@ async fn search_filters_never_match_passwords() {
     )
     .await;
     assert!(s.body.contains(&esc(ALICE)));
+}
+
+/// The classic login form counts as an http login (talaan-core 0.4.9), success and failure.
+#[tokio::test]
+async fn the_login_form_counts_as_an_http_login() {
+    let seen = Arc::new(crate::api_tests::Logins::default());
+    let w = world_observed("adminpw", Some(seen.clone()));
+    seen.0.lock().unwrap().clear();
+    login(&w, "alice", "secret123").await;
+    let r = login_post(
+        &w,
+        &[
+            ("user", "alice"),
+            ("password", "wrong"),
+            ("next", "/ui/entry"),
+        ],
+    )
+    .await;
+    assert_ne!(
+        r.status,
+        StatusCode::SEE_OTHER,
+        "wrong password: no session"
+    );
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        ["http success", "http invalid_credentials"]
+    );
 }

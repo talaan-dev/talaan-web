@@ -380,7 +380,7 @@ async fn login(
         } else {
             d.login_dn(&user)
         };
-        d.bind(&client, &target, &f.password)
+        d.bind_via(&client, "http", &target, &f.password)
     })
     .await;
     let (dn, admin) = match r {
