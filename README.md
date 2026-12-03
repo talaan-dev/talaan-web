@@ -34,7 +34,7 @@ Try it: `cargo run --example demo`, then open http://127.0.0.1:8099/ui (`cn=admi
 
 ```toml
 [dependencies]
-talaan-web = "0.5.5"
+talaan-web = "0.5"
 ```
 
 License: Apache-2.0
