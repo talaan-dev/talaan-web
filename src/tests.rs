@@ -23,6 +23,15 @@ fn world_with(admin_pw: &str) -> World {
 }
 
 fn world_observed(admin_pw: &str, observer: Option<Arc<dyn talaan_core::Observer>>) -> World {
+    world_full(admin_pw, observer, false)
+}
+
+/// With must-change-at-next-login enforced (`enforce`) or not.
+fn world_full(
+    admin_pw: &str,
+    observer: Option<Arc<dyn talaan_core::Observer>>,
+    enforce: bool,
+) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
     let mut d = Directory::new(
@@ -36,7 +45,7 @@ fn world_observed(admin_pw: &str, observer: Option<Arc<dyn talaan_core::Observer
     if let Some(o) = observer {
         d = d.with_observer(o);
     }
-    let dir = Arc::new(d);
+    let dir = Arc::new(d.with_enforce_must_change(enforce));
     dir.bootstrap(&[SUFFIX.to_string()]).unwrap();
     dir.add(
         &Principal::Admin("cn=test".into()),
@@ -606,4 +615,108 @@ async fn the_login_form_counts_as_an_http_login() {
         *seen.0.lock().unwrap(),
         ["http success", "http invalid_credentials"]
     );
+}
+
+/// Must change at next login in the classic UI: the reset form's checkbox (only on a server that
+/// enforces it, and only for someone else), the login that lands on the change form, every page
+/// sending a pending user there, and the change that ends it.
+#[tokio::test]
+async fn a_classic_reset_can_require_a_new_password_at_the_next_login() {
+    let w = world_full("adminpw", None, true);
+    let admin = login(&w, "cn=admin,dc=example,dc=org", "adminpw").await;
+    let page = get(&w, &format!("/ui/entry?dn={}", q(ALICE)), Some(&admin)).await;
+    assert!(
+        page.body
+            .contains("Ask for a new password at the next login")
+    );
+    assert!(
+        !page
+            .body
+            .contains(r#"name="must_change" value="yes" checked"#),
+        "unchecked by default"
+    );
+    let token = csrf_in(&page.body);
+    let r = post(
+        &w,
+        "/ui/password",
+        Some(&admin),
+        &[
+            ("dn", ALICE),
+            ("csrf", &token),
+            ("new", "Alice-reset-pw-1"),
+            ("must_change", "yes"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(w.dir.must_change_password(ALICE));
+
+    // Alice logs in: straight to the change form, and every other page sends her back there.
+    let r = login_post(
+        &w,
+        &[
+            ("user", "alice"),
+            ("password", "Alice-reset-pw-1"),
+            ("next", "/ui/entry"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.headers[header::LOCATION], "/ui/change-password");
+    let alice = r.headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    for p in [
+        format!("/ui/entry?dn={}", q(ALICE)),
+        "/ui/search?filter=ali".into(),
+    ] {
+        let r = get(&w, &p, Some(&alice)).await;
+        assert_eq!(r.headers[header::LOCATION], "/ui/change-password", "{p}");
+    }
+    let form = get(&w, "/ui/change-password", Some(&alice)).await;
+    assert_eq!(form.status, StatusCode::OK);
+    assert!(
+        form.body
+            .contains("Your password was reset. Choose a new one to continue.")
+    );
+    let token = csrf_in(&form.body);
+    let r = post(
+        &w,
+        "/ui/password",
+        Some(&alice),
+        &[
+            ("dn", ALICE),
+            ("csrf", &token),
+            ("current", "Alice-reset-pw-1"),
+            ("new", "Alices-own-pw-2"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(!w.dir.must_change_password(ALICE));
+    let alice = r.headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        get(&w, &format!("/ui/entry?dn={}", q(ALICE)), Some(&alice))
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    // Your own password never shows the checkbox; a server that doesn't enforce it shows none.
+    let own = get(&w, &format!("/ui/entry?dn={}", q(ALICE)), Some(&alice)).await;
+    assert!(!own.body.contains("Ask for a new password"));
+    let off = world_full("adminpw", None, false);
+    let admin = login(&off, "cn=admin,dc=example,dc=org", "adminpw").await;
+    let page = get(&off, &format!("/ui/entry?dn={}", q(ALICE)), Some(&admin)).await;
+    assert!(!page.body.contains("Ask for a new password"));
 }

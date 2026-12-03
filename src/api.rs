@@ -90,6 +90,12 @@ fn dir_problem(e: DirError) -> Response {
             "You don't have permission to do that.",
         ),
         DirError::NoSuchObject => problem(StatusCode::NOT_FOUND, "not-found", "No such entry."),
+        // Must change at next login (talaan-core 0.4.11): the UI goes to the change form on this.
+        e if e.is_password_change_required() => problem(
+            StatusCode::FORBIDDEN,
+            "password-change-required",
+            "Change your password first.",
+        ),
         // talaan-core's password policy names the rule a new password breaks, never the password.
         DirError::AttributeError(m) if m.starts_with("password policy:") => {
             problem(StatusCode::UNPROCESSABLE_ENTITY, "password-policy", &m)
@@ -314,13 +320,15 @@ async fn login(
     let r = blocking(move || {
         d.throttle(&client)?;
         let target = d.login_dn(b.username.trim());
-        d.bind_via(&client, "http", &target, &b.password)
+        let who = d.bind_via(&client, "http", &target, &b.password)?;
+        let must_change = matches!(&who, Principal::User(dn) if d.must_change_password(dn));
+        Ok((who, must_change))
     })
     .await;
-    let (dn, admin) = match r {
-        Ok(Principal::User(dn)) => (dn, false),
-        Ok(Principal::Admin(dn)) => (dn, true),
-        Ok(Principal::Anonymous) | Err(DirError::InvalidCredentials) => {
+    let (dn, admin, must_change) = match r {
+        Ok((Principal::User(dn), m)) => (dn, false, m),
+        Ok((Principal::Admin(dn), _)) => (dn, true, false),
+        Ok((Principal::Anonymous, _)) | Err(DirError::InvalidCredentials) => {
             return problem(
                 StatusCode::UNAUTHORIZED,
                 "invalid-credentials",
@@ -339,7 +347,12 @@ async fn login(
         .and_then(|s| s.strip_prefix(&format!("{}=", crate::COOKIE)))
         .unwrap_or_default()
         .to_string();
-    let mut r = Json(json!({ "csrf": session::csrf(&w.secret, &cookie) })).into_response();
+    let mut r = Json(json!({
+        "csrf": session::csrf(&w.secret, &cookie),
+        // The UI goes straight to the change form: everything else is refused until then.
+        "must_change_password": must_change,
+    }))
+    .into_response();
     r.headers_mut().insert(header::SET_COOKIE, v);
     r
 }
@@ -366,6 +379,29 @@ async fn whoami(
     };
     let admin = matches!(me.who, Principal::Admin(_));
     let csrf = me.csrf(&w);
+    let enforced = w.dir.must_change_enforced();
+    if !admin && w.dir.must_change_password(&me.dn) {
+        // Must change at next login: core refuses the user's own reads until then, so the server
+        // reads just the names the password policy's forbid_uid checks (for the form's checklist).
+        let names = w.dir.store().get(&me.dn).ok().flatten().map(|e| {
+            let mut a = serde_json::Map::new();
+            for n in ["uid", "cn", "mail"] {
+                if let Some(v) = e.get(n) {
+                    a.insert(n.into(), json!(v));
+                }
+            }
+            Value::Object(a)
+        });
+        return Json(json!({
+            "dn": me.dn,
+            "attributes": names.unwrap_or_else(|| json!({})),
+            "csrf": csrf,
+            "must_change_password": true,
+            "can": { "admin": false, "configured_admin": false, "sections": ["me"], "write": "nothing" },
+            "features": { "must_change_at_next_login": enforced },
+        }))
+        .into_response();
+    }
     let d = w.dir.clone();
     let (who, target) = (me.who.clone(), me.dn.clone());
     let found = blocking(move || {
@@ -415,7 +451,9 @@ async fn whoami(
             // Your own entry, from core's rights(): never more than modify() accepts.
             "write": write,
         },
-        "features": { "must_change_at_next_login": false },
+        "must_change_password": false,
+        // Whether a reset may ask for a new password at the next login (the server enforces it).
+        "features": { "must_change_at_next_login": enforced },
     }))
     .into_response()
 }
@@ -769,14 +807,6 @@ async fn reset(
             "Send {\"dn\", \"new\"} as JSON.",
         );
     };
-    if b.must_change.is_some() {
-        // /me does not advertise features.must_change_at_next_login yet.
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "bad-request",
-            "must_change isn't supported by this server yet.",
-        );
-    }
     if dn::normalize(&b.dn).is_ok_and(|n| n == me.dn) {
         return problem(
             StatusCode::BAD_REQUEST,
@@ -787,9 +817,12 @@ async fn reset(
     let d = w.dir.clone();
     // Allowed by the access rules (admins, or a delegated helpdesk); kept in the entry's
     // history, and it ends that person's sessions (their password stamp changes).
+    // must_change: the account must pick a new password at its next login (refused, 400, when the
+    // server doesn't enforce it: /me's features.must_change_at_next_login says which).
+    let must_change = b.must_change.unwrap_or(false);
     match blocking(move || {
         d.throttle(&me.client)?;
-        d.password_modify(&me.client, &me.who, Some(&b.dn), None, Some(&b.new))
+        d.reset_password(&me.who, &b.dn, Some(&b.new), must_change)
             .map(|_| ())
     })
     .await
