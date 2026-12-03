@@ -9,7 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Security
 - `spa_router` refuses to start when anything under `assets_dir` is a symlink (or another non-regular file):
   tower-http's `ServeDir` follows symlinks, so one could serve a file from outside `assets_dir`. Copy the UI's
-  build with `cp -RL` (the talaan-web-tailwind image does, from its #24). Found by the 0.6.0 security review (LOW-2).
+  build with `cp -RL` (the talaan-web-tailwind image does, from its #24). Found by the 0.6.0 security review
+  (LOW-2).
 
 ## [0.5.4] - 2026-12-04
 
