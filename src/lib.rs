@@ -1100,9 +1100,12 @@ async fn password(
         "Password set.",
         |t| format!("/ui/entry?dn={}", q(t)),
         |d, me, f| {
-            let new = f.new.as_deref().filter(|p| p.len() >= 8).ok_or_else(|| {
-                DirError::Unwilling("Use a password of at least 8 characters.".into())
-            })?;
+            // The rules are core's password policy (every path), which names the one broken.
+            let new = f
+                .new
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| DirError::Unwilling("Enter a new password.".into()))?;
             let old = if is_own(me, &f.dn) {
                 Some(
                     f.current

@@ -26,7 +26,6 @@ use talaan_core::{
 };
 
 /// The shortest new password this server accepts (the password-quality policy comes in 0.6.0).
-const MIN_PASSWORD: usize = 8;
 /// The most events one `/events` call returns.
 pub(crate) const MAX_EVENTS: usize = 1000;
 
@@ -91,6 +90,10 @@ fn dir_problem(e: DirError) -> Response {
             "You don't have permission to do that.",
         ),
         DirError::NoSuchObject => problem(StatusCode::NOT_FOUND, "not-found", "No such entry."),
+        // talaan-core's password policy names the rule a new password breaks, never the password.
+        DirError::AttributeError(m) if m.starts_with("password policy:") => {
+            problem(StatusCode::UNPROCESSABLE_ENTITY, "password-policy", &m)
+        }
         DirError::InvalidCredentials => problem(
             StatusCode::UNAUTHORIZED,
             "no-session",
@@ -662,16 +665,6 @@ struct OwnPassword {
     new: String,
 }
 
-fn too_short(new: &str) -> Option<Response> {
-    (new.chars().count() < MIN_PASSWORD).then(|| {
-        problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "password-policy",
-            &format!("Use a password of at least {MIN_PASSWORD} characters."),
-        )
-    })
-}
-
 async fn own_password(
     State(w): State<Arc<Web>>,
     h: HeaderMap,
@@ -696,9 +689,7 @@ async fn own_password(
             "The configured administrator's password is set in the server's configuration.",
         );
     }
-    if let Some(r) = too_short(&b.new) {
-        return r;
-    }
+    // The password policy is core's (every path enforces it): a refusal names the broken rule.
     let d = w.dir.clone();
     let (client, who, target) = (me.client, me.who.clone(), me.dn.clone());
     let r = blocking(move || {
@@ -739,9 +730,18 @@ async fn policy(
     if let Err(r) = signed_in(&w, &h, client_of(client)) {
         return r;
     }
-    // shortcut: today's only rule; the 0.6.0 password-quality policy will report its own.
-    Json(json!({ "min_length": MIN_PASSWORD, "require_classes": 0, "forbid_uid": false }))
-        .into_response()
+    // The rules core enforces on every path (the binary's [password]), for the form's checklist.
+    let p = w.dir.password_policy();
+    // JSON numbers are doubles in the browser: core's "no maximum" (usize::MAX) is sent as the
+    // largest exact one (2^53 - 1), which no password reaches anyway.
+    const JS_MAX_SAFE: usize = (1 << 53) - 1;
+    Json(json!({
+        "min_length": p.min_length,
+        "max_length": p.max_length.min(JS_MAX_SAFE),
+        "require_classes": p.require_classes,
+        "forbid_uid": p.forbid_uid,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -783,9 +783,6 @@ async fn reset(
             "bad-request",
             "To change your own password, use /ui/api/password with your current one.",
         );
-    }
-    if let Some(r) = too_short(&b.new) {
-        return r;
     }
     let d = w.dir.clone();
     // Allowed by the access rules (admins, or a delegated helpdesk); kept in the entry's

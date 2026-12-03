@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.3] - 2026-12-03
+
+### Changed
+- **The password rules are the server's.** `/ui/api/password/policy` returns talaan-core 0.4.10's `password_policy()`
+  as `{min_length, max_length, require_classes, forbid_uid}` (what Talaan 0.6.0's `[password]` sets), instead of a
+  fixed 8 characters. The web UI no longer checks a length of its own: core applies the policy on every path, and
+  its refusal (own change or reset) is a 422 `password-policy` problem naming the rule broken, never the password.
+  The classic password form, which counted bytes rather than characters, now leaves the rules to core too.
+  **If you embed talaan-web** without setting a policy (`Directory::with_password_policy`): core's default accepts any
+  non-empty password, so the web UI's former 8-character minimum is gone; set a policy to keep one. The Talaan binary
+  sets 8 from its `[password]` section (0.6.0). "No maximum" is reported as 2^53 − 1, the largest number a browser
+  represents exactly.
+- talaan-core 0.4.10.
+
 ## [0.5.2] - 2026-12-03
 
 ### Changed
