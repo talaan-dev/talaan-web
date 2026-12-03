@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 - **Web logins are counted as `http`.** The login form (`/ui/login`) and `/ui/api/session` check the password with
   talaan-core 0.4.9's `bind_via(…, "http", …)`, so `talaan_logins_total` shows web-UI sign-ins, and a password
-  spray through the web UI, under `protocol="http"` instead of `ldap` (LOW-36, Patrick). Successes and failures
+  spray through the web UI, under `protocol="http"` instead of `ldap` (found by Patrick). Successes and failures
   alike; a password change already counts as `password_change`.
 - talaan-core 0.4.9.
 
