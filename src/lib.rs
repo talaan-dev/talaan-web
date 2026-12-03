@@ -111,9 +111,82 @@ pub fn router(dir: Arc<Directory>, cfg: WebConfig) -> Router {
         .route("/ui/new", get(new_page).post(create))
         .route("/ui/delete", post(delete))
         .route("/ui/password", post(password))
+        .route("/ui/change-password", get(change_password_page))
         .route("/ui/unlock", post(unlock))
+        .layer(axum::middleware::from_fn_with_state(
+            web.clone(),
+            must_change_first,
+        ))
         .layer(axum::middleware::map_response(harden))
         .with_state(web)
+}
+
+/// Must change at next login (talaan-core 0.4.11): a signed-in user whose password was reset with
+/// it is sent to the change form from every page; core refuses anything else they'd do anyway.
+async fn must_change_first(
+    State(w): State<Arc<Web>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let open = matches!(
+        path,
+        "/ui/login" | "/ui/logout" | "/ui/style.css" | "/ui/password" | "/ui/change-password"
+    );
+    if !open
+        && let Some(me) = me(&w, req.headers(), Client::default())
+        && matches!(me.who, Principal::User(_))
+        && w.dir.must_change_password(&me.dn)
+    {
+        return Redirect::to("/ui/change-password").into_response();
+    }
+    next.run(req).await
+}
+
+/// Your own password, alone on a page: where a must-change login lands.
+async fn change_password_page(
+    State(w): State<Arc<Web>>,
+    h: HeaderMap,
+    client: Option<axum::Extension<Client>>,
+) -> Response {
+    let Some(me) = me(&w, &h, client_of(client)) else {
+        return to_login("/ui/change-password");
+    };
+    let csrf = me.csrf(&w);
+    let c = chrome(&w, Some(&me), &csrf, None);
+    let pending = w.dir.must_change_password(&me.dn);
+    let body = format!(
+        r#"<h1>Change your password</h1>{note}
+<form method="post" action="/ui/password" class="stack">{h}{cs}<label for="cp">Current password</label>
+<input id="cp" name="current" type="password" autocomplete="current-password" required>
+<label for="np">New password</label>{np}<button>Change password</button></form>"#,
+        note = if pending {
+            "<p>Your password was reset. Choose a new one to continue.</p>"
+        } else {
+            ""
+        },
+        h = view::hidden("dn", &me.dn),
+        cs = view::hidden("csrf", &csrf),
+        np = new_password_input(&w),
+    );
+    html(
+        StatusCode::OK,
+        view::page("Change your password", &c, &body),
+    )
+}
+
+/// The new-password field, with the server's password policy as its length limits.
+fn new_password_input(w: &Web) -> String {
+    let p = w.dir.password_policy();
+    let max = if p.max_length < 100_000 {
+        format!(r#" maxlength="{}""#, p.max_length)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<input id="np" name="new" type="password" autocomplete="new-password" required minlength="{}"{max}>"#,
+        p.min_length
+    )
 }
 
 /// Security headers on every UI response.
@@ -394,11 +467,18 @@ async fn login(
         }
         Err(e) => return login_response(&w, status_of(&e), &next, &view::error(&e)),
     };
+    let dn_for_check = dn.clone();
     let Some(v) = session_cookie(&w, dn, admin) else {
         let msg = view::error(&DirError::Unavailable("try again".into()));
         return login_response(&w, StatusCode::SERVICE_UNAVAILABLE, &next, &msg);
     };
-    let mut r = Redirect::to(&next).into_response();
+    // Must change at next login: straight to the change form (every other page would send them there).
+    let to = if !admin && w.dir.must_change_password(&dn_for_check) {
+        "/ui/change-password".to_string()
+    } else {
+        next
+    };
+    let mut r = Redirect::to(&to).into_response();
     r.headers_mut().insert(header::SET_COOKIE, v);
     // The login form's nonce is spent.
     r.headers_mut().append(
@@ -560,13 +640,20 @@ async fn entry(
             r#"<h2>Change</h2><p><a class="button" href="/ui/edit?dn={dq}">Edit attributes</a>
 <a class="button quiet" href="/ui/new?parent={dq}">Add an entry under it</a></p>
 <form method="post" action="/ui/password" class="stack">{h}{c}{cur}<label for="np">New password</label>
-<input id="np" name="new" type="password" autocomplete="new-password" required minlength="8"><button class="quiet">Set password</button></form>"#,
+{np}{mc}<button class="quiet">Set password</button></form>"#,
             dq = q(&e.dn),
             h = view::hidden("dn", &e.dn),
             c = view::hidden("csrf", &csrf),
             cur = if is_own(&me, &e.dn) {
                 r#"<label for="cp">Current password</label>
 <input id="cp" name="current" type="password" autocomplete="current-password" required>"#
+            } else {
+                ""
+            },
+            np = new_password_input(&w),
+            // Someone else's password, on a server that enforces it: off unless ticked (Kyle).
+            mc = if !is_own(&me, &e.dn) && w.dir.must_change_enforced() {
+                r#"<label><input type="checkbox" name="must_change" value="yes"> Ask for a new password at the next login</label>"#
             } else {
                 ""
             },
@@ -999,6 +1086,8 @@ struct DnForm {
     new: Option<String>,
     /// Your current password, required to change your own.
     current: Option<String>,
+    /// A reset that asks for a new password at the next login (the checkbox).
+    must_change: Option<String>,
 }
 
 async fn one_change(
@@ -1118,8 +1207,14 @@ async fn password(
             } else {
                 None
             };
-            d.password_modify(&me.client, &me.who, Some(&f.dn), old, Some(new))
-                .map(|_| ())
+            match old {
+                Some(_) => d
+                    .password_modify(&me.client, &me.who, Some(&f.dn), old, Some(new))
+                    .map(|_| ()),
+                None => d
+                    .reset_password(&me.who, &f.dn, Some(new), f.must_change.is_some())
+                    .map(|_| ()),
+            }
         },
     )
     .await;

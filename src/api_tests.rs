@@ -23,6 +23,7 @@ const CONTRACT: &[&str] = &[
     "password-policy",
     "throttled",
     "not-clustered",
+    "password-change-required",
 ];
 
 struct W {
@@ -462,7 +463,7 @@ async fn passwords_only_through_their_endpoints_and_resets_follow_the_rules() {
             .bind(&Client::default(), ALICE, "reset-by-admin")
             .is_ok()
     );
-    // must_change isn't offered yet.
+    // must_change on a server that does not enforce it: refused (see world_must_change for on).
     let r = call(
         &w,
         "POST",
@@ -635,6 +636,25 @@ async fn every_contract_problem_type_is_produced() {
             .await
             .problem()
             .to_string(),
+    );
+    // password-change-required: a user marked "must change at next login" asks for anything else.
+    let m = world_must_change(true);
+    let (madmin, mcsrf) = sign_in(&m, ADMIN, "adminpw").await;
+    let r = reset(&m, &madmin, &mcsrf, BOB, "Bob-reset-pw-1", Some(true)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.json);
+    let (bob, _) = sign_in(&m, "bob", "Bob-reset-pw-1").await;
+    seen.insert(
+        call(
+            &m,
+            "GET",
+            "/ui/api/search?filter=(uid=*)",
+            Some(&bob),
+            None,
+            &[],
+        )
+        .await
+        .problem()
+        .to_string(),
     );
     for t in CONTRACT {
         assert!(seen.contains(*t), "never produced: {t} (seen {seen:?})");
@@ -1052,4 +1072,167 @@ async fn the_password_policy_is_cores_reported_and_enforced() {
     assert_eq!(r.json["max_length"], json!(9007199254740991u64));
     assert_eq!(r.json["min_length"], json!(1));
     let _ = csrf;
+}
+
+/// A server with must-change-at-next-login enforced (`on`), or not: alice, bob and the admin.
+fn world_must_change(on: bool) -> W {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
+    let dir = Arc::new(
+        Directory::new(Arc::new(store), vec![], SUFFIX, ADMIN, "adminpw")
+            .unwrap()
+            .with_enforce_must_change(on),
+    );
+    dir.bootstrap(&[SUFFIX.to_string()]).unwrap();
+    let root = Principal::Admin("cn=test".into());
+    for (dn, uid) in [(ALICE, "alice"), (BOB, "bob")] {
+        dir.add(
+            &root,
+            Entry::new(dn)
+                .with("objectClass", &["top", "inetOrgPerson"])
+                .with("uid", &[uid])
+                .with("cn", &[uid])
+                .with("sn", &[uid])
+                .with("mail", &[&format!("{uid}@example.org")])
+                .with("userPassword", &[&format!("{uid}-secret-1")]),
+        )
+        .unwrap();
+    }
+    W {
+        app: router(
+            dir.clone(),
+            WebConfig {
+                session_secret: Some(b"test-secret".to_vec()),
+                ui: UiMode::ApiOnly,
+                ..Default::default()
+            },
+        ),
+        dir,
+        _tmp: tmp,
+    }
+}
+
+async fn reset(
+    w: &W,
+    cookie: &str,
+    csrf: &str,
+    dn: &str,
+    new: &str,
+    must_change: Option<bool>,
+) -> Res {
+    let mut body = json!({"dn": dn, "new": new});
+    if let Some(m) = must_change {
+        body["must_change"] = json!(m);
+    }
+    call(
+        w,
+        "POST",
+        "/ui/api/password/reset",
+        Some(cookie),
+        Some(body),
+        &[("x-csrf-token", csrf)],
+    )
+    .await
+}
+
+/// Must change at next login, the whole cycle through /ui/api (talaan-core 0.4.11, enforced).
+#[tokio::test]
+async fn a_reset_can_require_a_new_password_at_the_next_login() {
+    let w = world_must_change(true);
+    let (admin, a_csrf) = sign_in(&w, ADMIN, "adminpw").await;
+    let me = call(&w, "GET", "/ui/api/me", Some(&admin), None, &[]).await;
+    assert_eq!(me.json["features"]["must_change_at_next_login"], true);
+    assert_eq!(me.json["must_change_password"], false);
+    let r = reset(&w, &admin, &a_csrf, ALICE, "Alice-reset-pw-1", Some(true)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.json);
+
+    // Signing in says so; /me shows only what the change form needs.
+    let r = call(
+        &w,
+        "POST",
+        "/ui/api/session",
+        None,
+        Some(json!({"username": "alice", "password": "Alice-reset-pw-1"})),
+        &[],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json["must_change_password"], true);
+    let (alice, csrf) = (r.cookie(), r.json["csrf"].as_str().unwrap().to_string());
+    let me = call(&w, "GET", "/ui/api/me", Some(&alice), None, &[]).await;
+    assert_eq!(me.json["must_change_password"], true);
+    assert_eq!(me.json["can"]["sections"], json!(["me"]));
+    assert_eq!(me.json["can"]["write"], "nothing");
+    assert_eq!(me.json["can"]["admin"], false);
+    assert_eq!(
+        me.json["attributes"],
+        json!({"uid": ["alice"], "cn": ["alice"], "mail": ["alice@example.org"]}),
+        "only the names the policy checks"
+    );
+    // Everything else: 403 password-change-required.
+    for path in [
+        "/ui/api/search?filter=(uid=*)",
+        &format!("/ui/api/history?dn={}", view::q(ALICE)),
+        &format!("/ui/api/rights?dn={}", view::q(ALICE)),
+        "/ui/api/timeline",
+    ] {
+        let r = call(&w, "GET", path, Some(&alice), None, &[]).await;
+        assert_eq!(
+            (r.status, r.problem()),
+            (StatusCode::FORBIDDEN, "password-change-required"),
+            "{path}"
+        );
+    }
+    // Her own change works, and clears it.
+    let r = call(
+        &w,
+        "POST",
+        "/ui/api/password",
+        Some(&alice),
+        Some(json!({"current": "Alice-reset-pw-1", "new": "Alices-own-pw-2"})),
+        &[("x-csrf-token", &csrf)],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let alice = r.cookie();
+    let me = call(&w, "GET", "/ui/api/me", Some(&alice), None, &[]).await;
+    assert_eq!(me.json["must_change_password"], false);
+    assert!(me.json["can"]["sections"].as_array().unwrap().len() > 1);
+    let r = call(
+        &w,
+        "GET",
+        "/ui/api/search?filter=(uid=alice)",
+        Some(&alice),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    // A plain reset (no must_change) marks nothing.
+    let r = reset(&w, &admin, &a_csrf, BOB, "Bob-reset-pw-1", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(!w.dir.must_change_password(BOB));
+}
+
+/// Without enforcement: /me says so, and a reset asking for it is refused (400), not ignored.
+#[tokio::test]
+async fn without_enforcement_must_change_is_offered_nowhere() {
+    let w = world_must_change(false);
+    let (admin, csrf) = sign_in(&w, ADMIN, "adminpw").await;
+    let me = call(&w, "GET", "/ui/api/me", Some(&admin), None, &[]).await;
+    assert_eq!(me.json["features"]["must_change_at_next_login"], false);
+    let r = reset(&w, &admin, &csrf, ALICE, "Alice-reset-pw-1", Some(true)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json);
+    assert!(
+        r.json["detail"].as_str().unwrap().contains("off"),
+        "{}",
+        r.json
+    );
+    assert_eq!(
+        reset(&w, &admin, &csrf, ALICE, "Alice-reset-pw-1", Some(false))
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
 }

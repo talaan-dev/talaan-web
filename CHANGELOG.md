@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.4] - 2026-12-04
+
+### Added
+- **Must change at next login** (talaan-core 0.4.11; offered only where the server enforces it, as Talaan 0.6.0
+  does by default):
+  - `/ui/api`: `POST /ui/api/password/reset` takes `must_change: true`. `/me` reports
+    `features.must_change_at_next_login` (whether the server enforces it) and `must_change_password`; while it's
+    pending, `/me` has only the Me section and the user's `uid`, `cn` and `mail` (for the password checklist), and
+    every other call answers 403 `urn:talaan:problem:password-change-required`. `POST /ui/api/session` says
+    `must_change_password` so the UI goes straight to the change form. A reset asking for it on a server that
+    doesn't enforce it is refused (400), never silently ignored.
+  - The classic UI: resetting someone else's password offers "Ask for a new password at the next login",
+    unchecked. A user marked so lands on a new page, `/ui/change-password` ("Your password was reset. Choose a new
+    one to continue."), right after logging in, and every other page sends them there until they've changed it.
+- The new-password fields take their length limits from the server's password policy.
+
+### Changed
+- talaan-core 0.4.11.
+
 ## [0.5.3] - 2026-12-03
 
 ### Changed
