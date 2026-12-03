@@ -48,9 +48,17 @@ fn world_full(
 ) -> W {
     let tmp = tempfile::tempdir().unwrap();
     let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
+    // The policy the 0.6.0 binary sets by default ([password]: 8 to 1024 characters).
     let mut d = Directory::new(Arc::new(store), vec![], SUFFIX, ADMIN, "adminpw")
         .unwrap()
-        .with_acl(acl, true);
+        .with_acl(acl, true)
+        .with_password_policy(talaan_core::PasswordPolicy {
+            min_length: 8,
+            max_length: 1024,
+            require_classes: 0,
+            forbid_uid: false,
+        })
+        .unwrap();
     if let Some(o) = observer {
         d = d.with_observer(o);
     }
@@ -912,4 +920,104 @@ async fn api_sign_in_counts_as_an_http_login() {
         *seen.0.lock().unwrap(),
         ["http success", "http invalid_credentials"]
     );
+}
+
+/// /ui/api/password/policy reports core's policy as is, and core's refusals of a new password
+/// (own change and reset alike) are 422 password-policy naming the rule.
+#[tokio::test]
+async fn the_password_policy_is_cores_reported_and_enforced() {
+    let w = world(None);
+    let (alice, csrf) = sign_in(&w, "alice", "alice-secret-1").await;
+    let r = call(
+        &w,
+        "GET",
+        "/ui/api/password/policy",
+        Some(&alice),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        r.json,
+        json!({"min_length": 8, "max_length": 1024, "require_classes": 0, "forbid_uid": false})
+    );
+
+    // A stricter policy on another server: reported as is, and enforced by core.
+    let tmp = tempfile::tempdir().unwrap();
+    let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
+    let strict = talaan_core::PasswordPolicy {
+        min_length: 12,
+        max_length: 64,
+        require_classes: 3,
+        forbid_uid: true,
+    };
+    let dir = Arc::new(
+        Directory::new(Arc::new(store), vec![], SUFFIX, ADMIN, "adminpw")
+            .unwrap()
+            .with_password_policy(strict)
+            .unwrap(),
+    );
+    dir.bootstrap(&[SUFFIX.to_string()]).unwrap();
+    dir.add(
+        &Principal::Admin("cn=test".into()),
+        Entry::new(ALICE)
+            .with("objectClass", &["top", "inetOrgPerson"])
+            .with("uid", &["alice"])
+            .with("cn", &["alice"])
+            .with("sn", &["alice"])
+            .with("userPassword", &["Seed-Passw0rd-12"]),
+    )
+    .unwrap();
+    let s = W {
+        app: router(
+            dir.clone(),
+            WebConfig {
+                session_secret: Some(b"test-secret".to_vec()),
+                ui: UiMode::ApiOnly,
+                ..Default::default()
+            },
+        ),
+        dir,
+        _tmp: tmp,
+    };
+    let (a, a_csrf) = sign_in(&s, "alice", "Seed-Passw0rd-12").await;
+    let r = call(&s, "GET", "/ui/api/password/policy", Some(&a), None, &[]).await;
+    assert_eq!(
+        r.json,
+        json!({"min_length": 12, "max_length": 64, "require_classes": 3, "forbid_uid": true})
+    );
+    let change = async |new: &str| {
+        call(
+            &s,
+            "POST",
+            "/ui/api/password",
+            Some(&a),
+            Some(json!({"current": "Seed-Passw0rd-12", "new": new})),
+            &[("x-csrf-token", &a_csrf)],
+        )
+        .await
+    };
+    for (new, rule) in [
+        ("Short-1a", "at least 12"),
+        ("alllowercase-long", "at least 3 of"),
+        ("Xx-ALICE-99-long", "may not contain"),
+    ] {
+        let r = change(new).await;
+        assert_eq!(
+            (r.status, r.problem()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "password-policy"),
+            "{new}"
+        );
+        assert!(
+            r.json["detail"].as_str().unwrap().contains(rule),
+            "{new}: {}",
+            r.json
+        );
+        assert!(
+            !r.json.to_string().contains(new),
+            "the password is never echoed"
+        );
+    }
+    assert_eq!(change("Good-Passw0rd-x").await.status, StatusCode::OK);
+    let _ = csrf;
 }
