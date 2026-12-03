@@ -37,13 +37,24 @@ fn world(cluster: Option<ClusterStatus>) -> W {
 
 /// With extra access rules on top of the defaults.
 fn world_with(cluster: Option<ClusterStatus>, acl: Vec<talaan_core::AclRule>) -> W {
+    world_full(cluster, acl, None)
+}
+
+/// With an observer too (login counting).
+fn world_full(
+    cluster: Option<ClusterStatus>,
+    acl: Vec<talaan_core::AclRule>,
+    observer: Option<Arc<dyn talaan_core::Observer>>,
+) -> W {
     let tmp = tempfile::tempdir().unwrap();
     let store = talaan_store_redb::RedbStore::open(&tmp.path().join("t.redb")).unwrap();
-    let dir = Arc::new(
-        Directory::new(Arc::new(store), vec![], SUFFIX, ADMIN, "adminpw")
-            .unwrap()
-            .with_acl(acl, true),
-    );
+    let mut d = Directory::new(Arc::new(store), vec![], SUFFIX, ADMIN, "adminpw")
+        .unwrap()
+        .with_acl(acl, true);
+    if let Some(o) = observer {
+        d = d.with_observer(o);
+    }
+    let dir = Arc::new(d);
     dir.bootstrap(&[SUFFIX.to_string()]).unwrap();
     let root = Principal::Admin("cn=test".into());
     for (dn, uid) in [(ALICE, "alice"), (BOB, "bob")] {
@@ -868,4 +879,37 @@ async fn search_filters_never_match_passwords_now_or_in_the_past() {
     )
     .await;
     assert_eq!(r.json.as_array().map(Vec::len), Some(1));
+}
+
+/// Records `Observer::login` calls as "protocol result".
+#[derive(Default)]
+pub(crate) struct Logins(pub(crate) std::sync::Mutex<Vec<String>>);
+impl talaan_core::Observer for Logins {
+    fn login(&self, protocol: &str, result: &str) {
+        self.0.lock().unwrap().push(format!("{protocol} {result}"));
+    }
+}
+
+/// Signing in through /ui/api/session counts as an http login (talaan-core 0.4.9's
+/// talaan_logins_total), a success and a failure alike, so a password spray on the web UI shows.
+#[tokio::test]
+async fn api_sign_in_counts_as_an_http_login() {
+    let seen = Arc::new(Logins::default());
+    let w = world_full(None, vec![], Some(seen.clone()));
+    seen.0.lock().unwrap().clear();
+    sign_in(&w, "alice", "alice-secret-1").await;
+    let r = call(
+        &w,
+        "POST",
+        "/ui/api/session",
+        None,
+        Some(json!({"username": "alice", "password": "wrong"})),
+        &[],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        ["http success", "http invalid_credentials"]
+    );
 }

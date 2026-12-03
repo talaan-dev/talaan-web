@@ -311,7 +311,7 @@ async fn login(
     let r = blocking(move || {
         d.throttle(&client)?;
         let target = d.login_dn(b.username.trim());
-        d.bind(&client, &target, &b.password)
+        d.bind_via(&client, "http", &target, &b.password)
     })
     .await;
     let (dn, admin) = match r {
