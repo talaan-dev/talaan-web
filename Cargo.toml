@@ -12,7 +12,7 @@ readme = "README.md"
 keywords = ["ldap", "directory", "talaan", "admin", "ui"]
 
 [dependencies]
-talaan-core = "0.4.11"
+talaan-core = "0.4.23"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "form", "query", "json", "tokio"] }
 base64 = "0.23.1"
 hmac = "0.13.0"
@@ -25,7 +25,7 @@ tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
-talaan-store-redb = "0.4.0"
+talaan-store-redb = "0.4.4"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }

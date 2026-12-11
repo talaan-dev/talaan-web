@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+
+- Requires talaan-store-redb 0.4.4 and talaan-core 0.4.23 (index keys follow the matching rules).
+
+### Changed
 - crates.io metadata: homepage and categories; the README's install line says the minor version, so it can't go
   stale.
 
