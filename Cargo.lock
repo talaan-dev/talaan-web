@@ -633,9 +633,9 @@ checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 
 [[package]]
 name = "talaan-core"
-version = "0.4.11"
+version = "0.4.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acb92fb0007f5c7f2221d3a123b6cbd8de09fb8d8e87b6489a1c910e854c30ff"
+checksum = "cec10ef643a88718c42da31f8c23de45b566c8cee5e9a527720a05113be02c61"
 dependencies = [
  "argon2",
  "base64",
@@ -647,9 +647,9 @@ dependencies = [
 
 [[package]]
 name = "talaan-store-redb"
-version = "0.4.0"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6958d0d93c1dca94d0e057dd07f081d21553676d8edab99d337eb2155af28f1e"
+checksum = "5c148079c38c4d03aa1d37bbc10579fbe10462038499ea4e9761313765c3a2ac"
 dependencies = [
  "redb",
  "serde",
